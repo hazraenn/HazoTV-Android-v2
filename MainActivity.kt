@@ -29,6 +29,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.MediaItem
+import android.text.TextUtils
+import android.view.Gravity
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -160,10 +163,15 @@ class MainActivity : AppCompatActivity() {
         infoBanner.setOnClickListener { openSettingsMenu() }
 
         val pv = findViewById<PlayerView>(R.id.playerView)
-        player = ExoPlayer.Builder(this).build().also {
-            pv.player = it
-            pv.useController = false
-        }
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1500, 6000, 500, 1000)
+            .build()
+        player = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
+            .build().also {
+                pv.player = it
+                pv.useController = false
+            }
         pv.isClickable = true
         pv.setOnTouchListener { _, ev ->
             gestureDetector.onTouchEvent(ev)
@@ -588,9 +596,19 @@ class MainActivity : AppCompatActivity() {
     inner class ChannelAdapter : RecyclerView.Adapter<ChannelAdapter.VH>() {
         inner class VH(val tv: TextView) : RecyclerView.ViewHolder(tv)
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val d = parent.context.resources.displayMetrics.density
+            val hPx = (46 * d).toInt()
+            val mPx = (3 * d).toInt()
+            val pH = (12 * d).toInt()
             val tv = TextView(parent.context).apply {
-                setPadding(24, 18, 24, 18)
-                textSize = 14f
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, hPx).apply {
+                    setMargins(0, mPx, 0, mPx)
+                }
+                setPadding(pH, 0, pH, 0)
+                gravity = Gravity.CENTER_VERTICAL
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                textSize = 13.5f
                 setTextColor(Color.parseColor("#0F172A"))
                 background = makeGlassSelector()
                 isFocusable = true

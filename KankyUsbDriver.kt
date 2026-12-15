@@ -5,7 +5,9 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbManager
+import android.hardware.usb.UsbRequest
 import android.os.Build
+import android.os.Process
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -13,6 +15,8 @@ import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.Charset
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -28,7 +32,6 @@ class KankyUsbDriver(private val context: Context) {
         const val AVL_ADDR = 0x28
         const val RDA_ADDR = 0x18
 
-        // Verified AVL62X1 24-bit Register Map (exact match to Windows driver)
         const val AVL_REG_REPEATER = 0x11801C
         const val AVL_REG_HOST_CMD = 0x000200
         const val AVL_REG_SR_HZ = 0x000804
@@ -66,6 +69,10 @@ class KankyUsbDriver(private val context: Context) {
     @Volatile var isOpening = false
     var lastError: String = ""
     private var streamThread: Thread? = null
+    private var sendThread: Thread? = null
+    private var lastFreq = 0
+    private var lastPol = ""
+    private var lastSr = 0
 
     @Volatile var rawPacketCallback: ((ByteArray) -> Unit)? = null
 
@@ -109,6 +116,7 @@ class KankyUsbDriver(private val context: Context) {
                 conn = null
                 connected = false
                 demodReady = false
+                lastFreq = 0
 
                 val c = usbManager.openDevice(device)
                 if (c == null) {
@@ -227,7 +235,6 @@ class KankyUsbDriver(private val context: Context) {
             val jsonStr = context.assets.open("kanky_cold_init.json").bufferedReader().use { it.readText() }
             val root = JSONObject(jsonStr)
 
-            // 1. Check IT9300 firmware (CMD_QUERYINFO = 0x22)
             val fwInfo = try { it930xCmd(0x22, byteArrayOf(0x01)) } catch (_: Exception) { ByteArray(0) }
             val needsFw = fwInfo.size < 4 || fwInfo.all { it.toInt() == 0 }
             if (needsFw) {
@@ -239,14 +246,12 @@ class KankyUsbDriver(private val context: Context) {
                 Thread.sleep(50)
             }
 
-            // 2. IT9300 EP4 / TS Port 0 & GPIO reset registers
             val regs = root.getJSONArray("it9300_reg_writes")
             for (i in 0 until regs.length()) {
                 it930xCmd(0x01, hexToBytes(regs.getString(i)))
             }
             Thread.sleep(50)
 
-            // 3. AVL62X1 + RDA5815M init
             val i2c = root.getJSONArray("avl_rda_i2c_writes")
             for (i in 0 until i2c.length()) {
                 val arr = i2c.getJSONArray(i)
@@ -305,10 +310,7 @@ class KankyUsbDriver(private val context: Context) {
     }
 
     private fun tuneRda5815m(ifFreqMhz: Int, srKsps: Int) {
-        // 1. Open AVL62X1 I2C Repeater (0x11801C = 0x07)
         repeat(3) { avlWriteU32(AVL_REG_REPEATER, 0x00000007) }
-
-        // 2. RDA5815M 32-bit PLL formula: if_mhz * 0x12F68
         val ifMhz = ifFreqMhz.coerceIn(250, 2300)
         val fw = ifMhz.toLong() * 0x12F68L
         val bw = if (srKsps <= 3999) 0x44 else (0x40 or min(0x28, srKsps / 1000))
@@ -323,8 +325,6 @@ class KankyUsbDriver(private val context: Context) {
         i2cWrite(RDA_ADDR, byteArrayOf(0x04, 0xE3.toByte()))
         i2cWrite(RDA_ADDR, byteArrayOf(0x2B, 0x97.toByte()))
         Thread.sleep(5)
-
-        // 3. Close AVL62X1 I2C Repeater (0x11801C = 0x06)
         repeat(3) { avlWriteU32(AVL_REG_REPEATER, 0x00000006) }
     }
 
@@ -358,6 +358,10 @@ class KankyUsbDriver(private val context: Context) {
     fun tuneTransponder(freqMhz: Int, pol: String, srKsps: Int, lnbLow: Int = 9750, lnbHigh: Int = 10600, diseqcPort: Int = 0): SignalStatus {
         synchronized(openLock) {
             if (!connected || !demodReady) return SignalStatus(false, 0, 0)
+            if (freqMhz == lastFreq && pol.equals(lastPol, true) && srKsps == lastSr) {
+                val cur = getSignalStatus()
+                if (cur.locked) return cur
+            }
             val highBand = freqMhz >= 11700
             val lo = if (highBand) lnbHigh else lnbLow
             val ifMhz = abs(freqMhz - lo)
@@ -366,7 +370,6 @@ class KankyUsbDriver(private val context: Context) {
             try {
                 tuneRda5815m(ifMhz, srKsps)
 
-                // LNB Power ON & Polarity (13V/V -> 0, 18V/H -> 1)
                 avlWriteU32(0x12000C, 0x00000000)
                 avlWriteU32(0x120008, 0x00000000)
                 avlWriteU32(0x12000C, 0x00000001)
@@ -396,7 +399,12 @@ class KankyUsbDriver(private val context: Context) {
                 repeat(35) {
                     Thread.sleep(40)
                     val st = getSignalStatus()
-                    if (st.locked) return st
+                    if (st.locked) {
+                        lastFreq = freqMhz
+                        lastPol = pol
+                        lastSr = srKsps
+                        return st
+                    }
                 }
             } catch (e: Exception) {
                 lastError = e.message ?: e.toString()
@@ -425,43 +433,108 @@ class KankyUsbDriver(private val context: Context) {
     fun startUdpStream(udpPort: Int = 12345) {
         if (streaming || !connected) return
         streaming = true
+        val queue = ArrayBlockingQueue<ByteArray>(128)
+
+        // Producer thread: high-priority zero-gap async USB Request pipeline (4 x 16KB buffers)
         streamThread = Thread {
+            try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) } catch (_: Exception) {}
+            val c = conn
+            val ep = epTs
+            if (c == null || ep == null) return@Thread
+
+            val reqCount = 4
+            val bufSize = 16384
+            val reqs = Array(reqCount) { UsbRequest().apply { initialize(c, ep) } }
+            val bufs = Array(reqCount) { ByteBuffer.allocateDirect(bufSize) }
+            var useAsync = true
+            try {
+                for (i in 0 until reqCount) {
+                    bufs[i].clear()
+                    if (!reqs[i].queue(bufs[i])) {
+                        useAsync = false
+                        break
+                    }
+                }
+            } catch (_: Exception) {
+                useAsync = false
+            }
+
+            if (useAsync) {
+                while (streaming) {
+                    val req = try { c.requestWait() } catch (_: Exception) { null } ?: break
+                    val idx = reqs.indexOf(req)
+                    if (idx >= 0) {
+                        val b = bufs[idx]
+                        b.flip()
+                        val n = b.remaining()
+                        if (n > 0) {
+                            val copy = ByteArray(n)
+                            b.get(copy)
+                            queue.offer(copy)
+                        }
+                        if (streaming) {
+                            b.clear()
+                            req.queue(b)
+                        }
+                    }
+                }
+                for (r in reqs) {
+                    try { r.cancel() } catch (_: Exception) {}
+                    try { r.close() } catch (_: Exception) {}
+                }
+            } else {
+                // Fallback: fast 32KB bulkTransfer
+                val raw = ByteArray(32768)
+                while (streaming) {
+                    val n = c.bulkTransfer(ep, raw, raw.size, 300)
+                    if (n > 0) {
+                        queue.offer(raw.copyOf(n))
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        // Consumer thread: sync 0x47, zero-GC UDP 7x188B (1316 B) batching
+        sendThread = Thread {
+            try { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) } catch (_: Exception) {}
             val sock = DatagramSocket()
+            try { sock.sendBufferSize = 1024 * 1024 } catch (_: Exception) {}
             val addr = InetAddress.getByName("127.0.0.1")
-            val buf = ByteArray(16384)
-            val acc = ByteArray(65536)
+            val acc = ByteArray(131072)
             var accLen = 0
             val batch = ByteArray(UDP_BATCH_BYTES)
             var batchLen = 0
-            val c = conn
-            val ep = epTs
-            while (streaming && c != null && ep != null) {
-                val n = c.bulkTransfer(ep, buf, buf.size, 400)
-                if (n > 0) {
-                    if (accLen + n > acc.size) accLen = 0
-                    System.arraycopy(buf, 0, acc, accLen, n)
-                    accLen += n
-                    var pos = 0
-                    while (pos + TS_PACKET_SIZE <= accLen) {
-                        if (acc[pos].toInt() != 0x47) {
-                            pos++
-                            continue
-                        }
-                        val pkt = acc.copyOfRange(pos, pos + TS_PACKET_SIZE)
-                        rawPacketCallback?.invoke(pkt)
+            var pktBuf: ByteArray? = null
 
-                        System.arraycopy(pkt, 0, batch, batchLen, TS_PACKET_SIZE)
-                        batchLen += TS_PACKET_SIZE
-                        if (batchLen >= UDP_BATCH_BYTES) {
-                            try { sock.send(DatagramPacket(batch, batchLen, addr, udpPort)) } catch (_: Exception) {}
-                            batchLen = 0
-                        }
-                        pos += TS_PACKET_SIZE
+            while (streaming) {
+                val chunk = queue.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                if (accLen + chunk.size > acc.size) accLen = 0
+                System.arraycopy(chunk, 0, acc, accLen, chunk.size)
+                accLen += chunk.size
+
+                var pos = 0
+                val cb = rawPacketCallback
+                while (pos + TS_PACKET_SIZE <= accLen) {
+                    if (acc[pos].toInt() != 0x47) {
+                        pos++
+                        continue
                     }
-                    val rem = accLen - pos
-                    if (rem > 0 && pos > 0) System.arraycopy(acc, pos, acc, 0, rem)
-                    accLen = rem
+                    if (cb != null) {
+                        val p = pktBuf ?: ByteArray(TS_PACKET_SIZE).also { pktBuf = it }
+                        System.arraycopy(acc, pos, p, 0, TS_PACKET_SIZE)
+                        cb(p)
+                    }
+                    System.arraycopy(acc, pos, batch, batchLen, TS_PACKET_SIZE)
+                    batchLen += TS_PACKET_SIZE
+                    if (batchLen >= UDP_BATCH_BYTES) {
+                        try { sock.send(DatagramPacket(batch, batchLen, addr, udpPort)) } catch (_: Exception) {}
+                        batchLen = 0
+                    }
+                    pos += TS_PACKET_SIZE
                 }
+                val rem = accLen - pos
+                if (rem > 0 && pos > 0) System.arraycopy(acc, pos, acc, 0, rem)
+                accLen = rem
             }
             sock.close()
         }.apply { isDaemon = true; start() }
