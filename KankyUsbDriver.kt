@@ -5,6 +5,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbManager
+import android.os.Build
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -46,17 +47,49 @@ class KankyUsbDriver(private val context: Context) {
         return usbManager.deviceList.values.firstOrNull { it.vendorId == VID && it.productId == PID }
     }
 
+    fun getDiagnostics(usbManager: UsbManager): String {
+        val list = usbManager.deviceList.values
+        val sb = StringBuilder()
+        sb.append("Bağlı: $connected | Demod: $demodReady\n")
+        sb.append("Durum: ${lastError.ifEmpty { "Bekleniyor" }}\n")
+        sb.append("USB Cihaz Sayısı: ${list.size}\n")
+        if (list.isEmpty()) {
+            sb.append("Hiç USB OTG cihazı algılanmadı.\n")
+            sb.append("• Telefon Ayarlarından 'OTG Bağlantısı'nı açın.\n")
+            sb.append("• Bazı telefonlar pasif OTG adaptörüne güç vermez; harici beslemeli (Y-kablo/OTG hub) gerekebilir.")
+        } else {
+            for (d in list) {
+                val hasPerm = usbManager.hasPermission(d)
+                sb.append("• VID=0x${d.vendorId.toString(16).uppercase()} PID=0x${d.productId.toString(16).uppercase()} | İzin=$hasPerm | If=${d.interfaceCount}\n")
+                for (i in 0 until d.interfaceCount) {
+                    val intf = d.getInterface(i)
+                    val eps = (0 until intf.endpointCount).joinToString(",") {
+                        "0x${intf.getEndpoint(it).address.toString(16)}"
+                    }
+                    sb.append("   If#$i(alt=${intf.alternateSetting}): [$eps]\n")
+                }
+            }
+        }
+        return sb.toString().trim()
+    }
+
     fun open(usbManager: UsbManager, device: UsbDevice): Boolean {
         lastError = ""
         val c = usbManager.openDevice(device)
         if (c == null) {
-            lastError = "openDevice null (izin verilmedi)"
+            lastError = "openDevice null (USB OTG izni verilmedi)"
             return false
         }
         epTx = null; epRx = null; epTs = null
+        var claimed = 0
         for (i in 0 until device.interfaceCount) {
             val intf = device.getInterface(i)
-            c.claimInterface(intf, true)
+            if (c.claimInterface(intf, true)) {
+                claimed++
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    try { c.setInterface(intf) } catch (_: Exception) {}
+                }
+            }
             for (e in 0 until intf.endpointCount) {
                 val ep = intf.getEndpoint(e)
                 when (ep.address) {
@@ -67,7 +100,7 @@ class KankyUsbDriver(private val context: Context) {
             }
         }
         if (epTx == null || epRx == null || epTs == null) {
-            lastError = "Endpoint bulunamadı (TX=$epTx RX=$epRx TS=$epTs)"
+            lastError = "Endpoint eksik (claimed=$claimed, TX=${epTx != null}, RX=${epRx != null}, TS=${epTs != null})"
             c.close()
             return false
         }
@@ -110,7 +143,7 @@ class KankyUsbDriver(private val context: Context) {
             frame[frame.size - 1] = (csum and 0xFF).toByte()
 
             val wr = c.bulkTransfer(tx, frame, frame.size, timeoutMs)
-            if (wr < 0) throw IllegalStateException("bulk write hata cmd=0x${cmd.toString(16)}")
+            if (wr < 0) throw IllegalStateException("bulk write hata ($wr) cmd=0x${cmd.toString(16)}")
 
             val buf = ByteArray(512)
             val rd = c.bulkTransfer(rx, buf, buf.size, timeoutMs)
@@ -146,7 +179,6 @@ class KankyUsbDriver(private val context: Context) {
             val jsonStr = context.assets.open("kanky_cold_init.json").bufferedReader().use { it.readText() }
             val root = JSONObject(jsonStr)
 
-            // 1. Check IT9300 firmware
             val fwInfo = try { it930xCmd(0x09, byteArrayOf(0x01)) } catch (_: Exception) { ByteArray(0) }
             val needsFw = fwInfo.size < 4 || fwInfo.all { it.toInt() == 0 }
             if (needsFw) {
@@ -158,14 +190,12 @@ class KankyUsbDriver(private val context: Context) {
                 Thread.sleep(50)
             }
 
-            // 2. IT9300 EP4 / TS / GPIO reset registers
             val regs = root.getJSONArray("it9300_reg_writes")
             for (i in 0 until regs.length()) {
                 it930xCmd(0x01, hexToBytes(regs.getString(i)))
             }
             Thread.sleep(50)
 
-            // 3. AVL62X1 + RDA5815M init
             val i2c = root.getJSONArray("avl_rda_i2c_writes")
             for (i in 0 until i2c.length()) {
                 val arr = i2c.getJSONArray(i)
@@ -251,7 +281,6 @@ class KankyUsbDriver(private val context: Context) {
             avlWriteU32(0x12000C, 1)
             avlWriteU32(0x120008, if (isH) 1 else 0)
 
-            // 22kHz tone
             val ctrl = ByteBuffer.wrap(avlReadBytes(0x16C000, 4)).order(ByteOrder.BIG_ENDIAN).int
             avlWriteU32(0x16C000, if (highBand) (ctrl or 0x01) else (ctrl and 0x01.inv()))
             Thread.sleep(40)

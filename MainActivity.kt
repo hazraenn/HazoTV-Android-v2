@@ -73,24 +73,36 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gestureDetector: GestureDetector
     private val uiHandler = Handler(Looper.getMainLooper())
     private val hideBannerRun = Runnable { infoBanner.visibility = View.GONE }
-    private val hideDockRun = Runnable { bottomDock.visibility = View.GONE }
+    private val hideDockRun = Runnable { if (driver.connected) bottomDock.visibility = View.GONE }
 
     private val ACTION_USB_PERM = "com.hazotv.app.USB_PERMISSION"
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == ACTION_USB_PERM) {
-                val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                @Suppress("DEPRECATION")
-                val rawDev: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                } else {
-                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            when (intent.action) {
+                ACTION_USB_PERM -> {
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    @Suppress("DEPRECATION")
+                    val rawDev: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    }
+                    val dev: UsbDevice? = rawDev ?: driver.findDevice(usbManager)
+                    if (granted && dev != null) {
+                        connectUsb(dev)
+                    } else if (!granted) {
+                        tvUsbStatus.text = "● USB İzni Reddedildi"
+                        tvUsbStatus.setTextColor(Color.parseColor("#DC2626"))
+                    }
                 }
-                val dev: UsbDevice? = rawDev ?: driver.findDevice(usbManager)
-                if (granted && dev != null) {
-                    connectUsb(dev)
-                } else if (!granted) {
-                    tvUsbStatus.text = "● USB İzni Reddedildi"
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    tryConnectUsb()
+                }
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    driver.close()
+                    tvUsbStatus.text = "● USB OTG Çıkarıldı"
+                    tvUsbStatus.setTextColor(Color.parseColor("#DC2626"))
+                    showDockBriefly()
                 }
             }
         }
@@ -114,7 +126,8 @@ class MainActivity : AppCompatActivity() {
 
         for (bid in intArrayOf(
             R.id.btnCloseList, R.id.btnListUp, R.id.btnListDown, R.id.btnListMenu,
-            R.id.btnDockPrev, R.id.btnDockNext, R.id.btnDockList, R.id.btnDockInfo, R.id.btnDockMenu
+            R.id.btnDockPrev, R.id.btnDockNext, R.id.btnDockList, R.id.btnDockInfo, R.id.btnDockMenu,
+            R.id.btnAlwaysMenu
         )) {
             findViewById<Button>(bid).apply {
                 background = makeGlassSelector()
@@ -133,6 +146,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnDockList).setOnClickListener { toggleChList() }
         findViewById<Button>(R.id.btnDockInfo).setOnClickListener { toggleBanner() }
         findViewById<Button>(R.id.btnDockMenu).setOnClickListener { openSettingsMenu() }
+        findViewById<Button>(R.id.btnAlwaysMenu).setOnClickListener { openSettingsMenu() }
 
         adapter = ChannelAdapter()
         rvChannels.layoutManager = LinearLayoutManager(this)
@@ -173,13 +187,22 @@ class MainActivity : AppCompatActivity() {
 
         driver = KankyUsbDriver(this)
         usbManager = getSystemService(USB_SERVICE) as UsbManager
-        val filter = IntentFilter(ACTION_USB_PERM)
+        val filter = IntentFilter().apply {
+            addAction(ACTION_USB_PERM)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbReceiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(usbReceiver, filter)
 
         tryConnectUsb()
         showBannerBriefly()
         showDockBriefly()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!driver.connected) tryConnectUsb()
     }
 
     private fun makeGlassSelector(): StateListDrawable {
@@ -194,7 +217,7 @@ class MainActivity : AppCompatActivity() {
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), pill("#CC0F172A", "#FFFFFFFF", 3))
             addState(intArrayOf(android.R.attr.state_focused), pill("#BB1E293B", "#FFFFFFFF", 4))
-            addState(intArrayOf(), pill("#40FFFFFF", "#80FFFFFF", 2))
+            addState(intArrayOf(), pill("#80F8FAFC", "#B0FFFFFF", 2))
         }
     }
 
@@ -203,6 +226,7 @@ class MainActivity : AppCompatActivity() {
         if (dev == null) {
             tvUsbStatus.text = "● USB OTG Bekleniyor"
             tvUsbStatus.setTextColor(Color.parseColor("#DC2626"))
+            bottomDock.visibility = View.VISIBLE
             return
         }
         if (usbManager.hasPermission(dev)) {
@@ -225,9 +249,11 @@ class MainActivity : AppCompatActivity() {
                     tvUsbStatus.setTextColor(Color.parseColor("#059669"))
                     driver.startUdpStream(12345)
                     tuneChannel(currentIdx)
+                    showDockBriefly()
                 } else {
                     tvUsbStatus.text = "● Hata: ${driver.lastError}"
                     tvUsbStatus.setTextColor(Color.parseColor("#DC2626"))
+                    bottomDock.visibility = View.VISIBLE
                 }
             }
         }.start()
@@ -288,10 +314,10 @@ class MainActivity : AppCompatActivity() {
             "🔌 USB OTG Yeniden Bağlan",
             "🛰️ Anten & DiSEqC Ayarları ($lnbLow / $lnbHigh)",
             "📋 Seçili Kanalı 1. Sıraya Taşı",
-            "🔧 USB Tanılama Bilgisi"
+            "🔧 USB OTG Tanılama (Ayrıntılı)"
         )
         AlertDialog.Builder(this)
-            .setTitle("Hazo TV — Menü & Ayarlar")
+            .setTitle("Hazo TV — Ayarlar & Menü")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> tryConnectUsb()
@@ -309,8 +335,9 @@ class MainActivity : AppCompatActivity() {
                     }
                     3 -> AlertDialog.Builder(this)
                         .setTitle("USB OTG Tanılama")
-                        .setMessage("Bağlı: ${driver.connected}\nDemod Hazır: ${driver.demodReady}\nDurum: ${driver.lastError.ifEmpty { "Bekleniyor" }}")
-                        .setPositiveButton("Tamam", null)
+                        .setMessage(driver.getDiagnostics(usbManager))
+                        .setPositiveButton("Yeniden Dene") { _, _ -> tryConnectUsb() }
+                        .setNegativeButton("Kapat", null)
                         .show()
                 }
             }
@@ -344,7 +371,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun isDockFocused(): Boolean {
         val f = currentFocus ?: return false
-        return f.id in setOf(R.id.btnDockPrev, R.id.btnDockNext, R.id.btnDockList, R.id.btnDockInfo, R.id.btnDockMenu)
+        return f.id in setOf(R.id.btnDockPrev, R.id.btnDockNext, R.id.btnDockList, R.id.btnDockInfo, R.id.btnDockMenu, R.id.btnAlwaysMenu)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -385,7 +412,7 @@ class MainActivity : AppCompatActivity() {
         tvChNum.text = "%04d".format(ch.num)
         tvChName.text = "${ch.name}  [${ch.tag}]"
         tvTpInfo.text = "Türksat 4A/5B/6A 42.0°E • ${ch.freq} MHz ${ch.pol} • SR ${ch.sr}"
-        showBannerBriefly()
+        if (chListPanel.visibility != View.VISIBLE) showBannerBriefly()
 
         if (driver.connected) {
             Thread {
@@ -402,12 +429,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openChList() { chListPanel.visibility = View.VISIBLE; rvChannels.requestFocus() }
+    private fun openChList() {
+        infoBanner.visibility = View.GONE
+        chListPanel.visibility = View.VISIBLE
+        rvChannels.requestFocus()
+    }
     private fun closeChList() { chListPanel.visibility = View.GONE }
     private fun toggleChList() { if (chListPanel.visibility == View.VISIBLE) closeChList() else openChList() }
     private fun toggleBanner() { if (infoBanner.visibility == View.VISIBLE) infoBanner.visibility = View.GONE else showBannerBriefly() }
-    private fun showBannerBriefly() { infoBanner.visibility = View.VISIBLE; uiHandler.removeCallbacks(hideBannerRun); uiHandler.postDelayed(hideBannerRun, 5000) }
-    private fun showDockBriefly() { bottomDock.visibility = View.VISIBLE; uiHandler.removeCallbacks(hideDockRun); uiHandler.postDelayed(hideDockRun, 5000) }
+    private fun showBannerBriefly() {
+        if (chListPanel.visibility == View.VISIBLE) return
+        infoBanner.visibility = View.VISIBLE
+        uiHandler.removeCallbacks(hideBannerRun)
+        uiHandler.postDelayed(hideBannerRun, 5000)
+    }
+    private fun showDockBriefly() {
+        bottomDock.visibility = View.VISIBLE
+        uiHandler.removeCallbacks(hideDockRun)
+        if (driver.connected) uiHandler.postDelayed(hideDockRun, 5000)
+    }
 
     override fun onDestroy() {
         super.onDestroy()

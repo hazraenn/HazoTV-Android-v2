@@ -88,7 +88,9 @@
         android:layout_width="320dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
-        android:layout_margin="16dp"
+        android:layout_marginStart="16dp"
+        android:layout_marginTop="16dp"
+        android:layout_marginBottom="78dp"
         android:background="@drawable/liquid_glass_bg"
         android:orientation="vertical"
         android:padding="12dp"
@@ -123,8 +125,8 @@
                 android:text="✕"
                 android:textColor="#0F172A"
                 android:background="@android:color/transparent"
-            android:focusable="true"
-            android:clickable="true" />
+                android:focusable="true"
+                android:clickable="true" />
         </LinearLayout>
 
         <androidx.recyclerview.widget.RecyclerView
@@ -142,7 +144,7 @@
 
             <Button
                 android:id="@+id/btnListUp"
-            android:layout_margin="3dp"
+                android:layout_margin="3dp"
                 android:layout_width="0dp"
                 android:layout_height="36dp"
                 android:layout_weight="1"
@@ -150,12 +152,12 @@
                 android:textSize="11sp"
                 android:textColor="#0F172A"
                 android:background="@android:color/transparent"
-            android:focusable="true"
-            android:clickable="true" />
+                android:focusable="true"
+                android:clickable="true" />
 
             <Button
                 android:id="@+id/btnListDown"
-            android:layout_margin="3dp"
+                android:layout_margin="3dp"
                 android:layout_width="0dp"
                 android:layout_height="36dp"
                 android:layout_weight="1"
@@ -163,21 +165,21 @@
                 android:textSize="11sp"
                 android:textColor="#0F172A"
                 android:background="@android:color/transparent"
-            android:focusable="true"
-            android:clickable="true" />
+                android:focusable="true"
+                android:clickable="true" />
 
             <Button
                 android:id="@+id/btnListMenu"
-            android:layout_margin="3dp"
+                android:layout_margin="3dp"
                 android:layout_width="0dp"
                 android:layout_height="36dp"
                 android:layout_weight="1"
-                android:text="⚙ Menü"
+                android:text="⚙ Ayarlar"
                 android:textSize="11sp"
                 android:textColor="#0F172A"
                 android:background="@android:color/transparent"
-            android:focusable="true"
-            android:clickable="true" />
+                android:focusable="true"
+                android:clickable="true" />
         </LinearLayout>
 
         <TextView
@@ -197,13 +199,13 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="18dp"
+        android:layout_marginBottom="14dp"
         android:background="@drawable/liquid_glass_bg"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp"
-        android:paddingTop="6dp"
-        android:paddingBottom="6dp">
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp">
 
         <Button
             android:id="@+id/btnDockPrev"
@@ -258,11 +260,28 @@
             android:layout_margin="3dp"
             android:layout_width="wrap_content"
             android:layout_height="38dp"
-            android:text="⚙ Menü"
+            android:text="⚙ Ayarlar"
             android:textColor="#0F172A"
             android:textSize="12sp"
             android:background="@android:color/transparent"
             android:focusable="true"
             android:clickable="true" />
     </LinearLayout>
+
+    <!-- Always-visible corner Settings pill -->
+    <Button
+        android:id="@+id/btnAlwaysMenu"
+        android:layout_width="wrap_content"
+        android:layout_height="38dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="14dp"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:text="⚙ Ayarlar"
+        android:textColor="#0F172A"
+        android:textSize="12sp"
+        android:textStyle="bold"
+        android:focusable="true"
+        android:clickable="true" />
 </FrameLayout>
