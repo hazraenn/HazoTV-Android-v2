@@ -570,7 +570,7 @@ class KankyUsbDriver(private val context: Context) {
                         cb(p)
                     }
 
-                    val pid = ((acc[pos + 1].toInt() and 0x1F) << 8) or (acc[pos + 2].toInt() and 0xFF)
+                    val pid = ((acc[pos + 1].toInt() and 0x1F) shl 8) or (acc[pos + 2].toInt() and 0xFF)
                     val pktToSend = filterPacket(acc, pos, pid)
                     if (pktToSend != null) {
                         System.arraycopy(pktToSend, 0, outBatch, outLen, TS_PACKET_SIZE)
