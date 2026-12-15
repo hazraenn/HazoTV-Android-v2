@@ -122,7 +122,9 @@
                 android:layout_height="32dp"
                 android:text="✕"
                 android:textColor="#0F172A"
-                android:background="@android:color/transparent" />
+                android:background="@drawable/btn_glass_selector"
+            android:focusable="true"
+            android:clickable="true" />
         </LinearLayout>
 
         <androidx.recyclerview.widget.RecyclerView
@@ -131,14 +133,136 @@
             android:layout_height="0dp"
             android:layout_weight="1" />
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingTop="6dp"
+            android:gravity="center">
+
+            <Button
+                android:id="@+id/btnListUp"
+            android:layout_margin="3dp"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:text="▲ Taşı"
+                android:textSize="11sp"
+                android:textColor="#0F172A"
+                android:background="@drawable/btn_glass_selector"
+            android:focusable="true"
+            android:clickable="true" />
+
+            <Button
+                android:id="@+id/btnListDown"
+            android:layout_margin="3dp"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:text="▼ Taşı"
+                android:textSize="11sp"
+                android:textColor="#0F172A"
+                android:background="@drawable/btn_glass_selector"
+            android:focusable="true"
+            android:clickable="true" />
+
+            <Button
+                android:id="@+id/btnListMenu"
+            android:layout_margin="3dp"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:text="⚙ Menü"
+                android:textSize="11sp"
+                android:textColor="#0F172A"
+                android:background="@drawable/btn_glass_selector"
+            android:focusable="true"
+            android:clickable="true" />
+        </LinearLayout>
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center"
-            android:paddingTop="6dp"
+            android:paddingTop="4dp"
             android:text="◀ Aç • ▶/Geri Kapat • ▲/▼ Kanal • Dokun/OK Seç"
             android:textColor="#334155"
             android:textSize="10sp"
             android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Bottom Liquid Glass Control Dock -->
+    <LinearLayout
+        android:id="@+id/bottomDock"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="18dp"
+        android:background="@drawable/liquid_glass_bg"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp">
+
+        <Button
+            android:id="@+id/btnDockPrev"
+            android:layout_margin="3dp"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:text="◀ CH-"
+            android:textColor="#0F172A"
+            android:textSize="12sp"
+            android:background="@drawable/btn_glass_selector"
+            android:focusable="true"
+            android:clickable="true" />
+
+        <Button
+            android:id="@+id/btnDockNext"
+            android:layout_margin="3dp"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:text="CH+ ▶"
+            android:textColor="#0F172A"
+            android:textSize="12sp"
+            android:background="@drawable/btn_glass_selector"
+            android:focusable="true"
+            android:clickable="true" />
+
+        <Button
+            android:id="@+id/btnDockList"
+            android:layout_margin="3dp"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:text="☰ Kanallar"
+            android:textColor="#0F172A"
+            android:textSize="12sp"
+            android:background="@drawable/btn_glass_selector"
+            android:focusable="true"
+            android:clickable="true" />
+
+        <Button
+            android:id="@+id/btnDockInfo"
+            android:layout_margin="3dp"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:text="ℹ Bilgi"
+            android:textColor="#0F172A"
+            android:textSize="12sp"
+            android:background="@drawable/btn_glass_selector"
+            android:focusable="true"
+            android:clickable="true" />
+
+        <Button
+            android:id="@+id/btnDockMenu"
+            android:layout_margin="3dp"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:text="⚙ Menü"
+            android:textColor="#0F172A"
+            android:textSize="12sp"
+            android:background="@drawable/btn_glass_selector"
+            android:focusable="true"
+            android:clickable="true" />
     </LinearLayout>
 </FrameLayout>

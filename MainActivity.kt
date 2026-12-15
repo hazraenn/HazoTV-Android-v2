@@ -1,5 +1,6 @@
 package com.hazotv.app
 
+import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -14,26 +15,29 @@ import android.os.Handler
 import android.os.Looper
 import android.view.GestureDetector
 import android.view.KeyEvent
-import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
-    data class Channel(val num: Int, val name: String, val freq: Int, val pol: String, val sr: Int, val sid: Int, val tag: String)
+    data class Channel(var num: Int, val name: String, val freq: Int, val pol: String, val sr: Int, val sid: Int, val tag: String)
 
-    private val channels = listOf(
+    private val channels = mutableListOf(
         Channel(1, "TRT 1 HD", 11958, "V", 27500, 10501, "FHD"),
         Channel(2, "TRT 4K", 10980, "V", 12500, 16301, "4K"),
         Channel(3, "ATV HD", 12053, "H", 27500, 10300, "FHD"),
@@ -47,28 +51,44 @@ class MainActivity : AppCompatActivity() {
     )
 
     private var currentIdx = 0
+    private var lnbLow = 9750
+    private var lnbHigh = 10600
+    private var diseqcPort = 0
+
     private lateinit var driver: KankyUsbDriver
     private lateinit var usbManager: UsbManager
     private var player: ExoPlayer? = null
     private lateinit var infoBanner: LinearLayout
     private lateinit var chListPanel: LinearLayout
+    private lateinit var bottomDock: LinearLayout
     private lateinit var tvChNum: TextView
     private lateinit var tvChName: TextView
     private lateinit var tvTpInfo: TextView
     private lateinit var tvSignal: TextView
     private lateinit var tvUsbStatus: TextView
     private lateinit var rvChannels: RecyclerView
+    private lateinit var adapter: ChannelAdapter
     private lateinit var gestureDetector: GestureDetector
     private val uiHandler = Handler(Looper.getMainLooper())
     private val hideBannerRun = Runnable { infoBanner.visibility = View.GONE }
+    private val hideDockRun = Runnable { bottomDock.visibility = View.GONE }
 
     private val ACTION_USB_PERM = "com.hazotv.app.USB_PERMISSION"
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == ACTION_USB_PERM && intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-                val dev = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                else @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-                if (dev != null) connectUsb(dev)
+            if (intent.action == ACTION_USB_PERM) {
+                val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                val dev: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                } ?: driver.findDevice(usbManager)
+                if (granted && dev != null) {
+                    connectUsb(dev)
+                } else if (!granted) {
+                    tvUsbStatus.text = "● USB İzni Reddedildi"
+                }
             }
         }
     }
@@ -79,6 +99,7 @@ class MainActivity : AppCompatActivity() {
 
         infoBanner = findViewById(R.id.infoBanner)
         chListPanel = findViewById(R.id.chListPanel)
+        bottomDock = findViewById(R.id.bottomDock)
         tvChNum = findViewById(R.id.tvChNum)
         tvChName = findViewById(R.id.tvChName)
         tvTpInfo = findViewById(R.id.tvTpInfo)
@@ -86,25 +107,39 @@ class MainActivity : AppCompatActivity() {
         tvUsbStatus = findViewById(R.id.tvUsbStatus)
         rvChannels = findViewById(R.id.rvChannels)
 
-        findViewById<Button>(R.id.btnCloseList).setOnClickListener { chListPanel.visibility = View.GONE }
+        loadMemory()
 
-        val prefs = getSharedPreferences("hazo_prefs", MODE_PRIVATE)
-        currentIdx = prefs.getInt("last_idx", 0).coerceIn(0, channels.lastIndex)
+        findViewById<Button>(R.id.btnCloseList).setOnClickListener { closeChList() }
+        findViewById<Button>(R.id.btnListUp).setOnClickListener { moveSelectedChannel(-1) }
+        findViewById<Button>(R.id.btnListDown).setOnClickListener { moveSelectedChannel(1) }
+        findViewById<Button>(R.id.btnListMenu).setOnClickListener { openSettingsMenu() }
 
+        findViewById<Button>(R.id.btnDockPrev).setOnClickListener { stepChannel(-1) }
+        findViewById<Button>(R.id.btnDockNext).setOnClickListener { stepChannel(1) }
+        findViewById<Button>(R.id.btnDockList).setOnClickListener { toggleChList() }
+        findViewById<Button>(R.id.btnDockInfo).setOnClickListener { toggleBanner() }
+        findViewById<Button>(R.id.btnDockMenu).setOnClickListener { openSettingsMenu() }
+
+        adapter = ChannelAdapter()
         rvChannels.layoutManager = LinearLayoutManager(this)
-        rvChannels.adapter = ChannelAdapter()
+        rvChannels.adapter = adapter
+        infoBanner.setOnClickListener { openSettingsMenu() }
 
+        val pv = findViewById<PlayerView>(R.id.playerView)
         player = ExoPlayer.Builder(this).build().also {
-            findViewById<PlayerView>(R.id.playerView).apply {
-                player = it
-                useController = false
-            }
+            pv.player = it
+            pv.useController = false
+        }
+        pv.isClickable = true
+        pv.setOnTouchListener { _, ev ->
+            gestureDetector.onTouchEvent(ev)
+            true
         }
 
-        // Android Phone Touch & Swipe Gestures
         gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                toggleBanner()
+                showBannerBriefly()
+                showDockBriefly()
                 return true
             }
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
@@ -128,42 +163,30 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbReceiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(usbReceiver, filter)
 
-        driver.findDevice(usbManager)?.let { dev ->
-            if (usbManager.hasPermission(dev)) connectUsb(dev)
-            else usbManager.requestPermission(dev, PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERM), PendingIntent.FLAG_IMMUTABLE))
-        }
+        tryConnectUsb()
         showBannerBriefly()
+        showDockBriefly()
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
-    }
-
-    // Android TV Box Remote Control (D-Pad, OK/Enter, Back, CH+/CH-)
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        val listOpen = chListPanel.visibility == View.VISIBLE
-        when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
-                if (!listOpen) { stepChannel(1); return true }
-            }
-            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
-                if (!listOpen) { stepChannel(-1); return true }
-            }
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (!listOpen) { openChList(); return true }
-            }
-            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_BACK -> {
-                if (listOpen) { closeChList(); return true }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) { showBannerBriefly(); return true }
-            }
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                if (!listOpen) { toggleBanner(); return true }
-            }
+    private fun tryConnectUsb() {
+        val dev = driver.findDevice(usbManager)
+        if (dev == null) {
+            tvUsbStatus.text = "● USB OTG Bekleniyor"
+            tvUsbStatus.setTextColor(Color.parseColor("#DC2626"))
+            return
         }
-        return super.onKeyDown(keyCode, event)
+        if (usbManager.hasPermission(dev)) {
+            connectUsb(dev)
+        } else {
+            val permIntent = Intent(ACTION_USB_PERM).setPackage(packageName)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            usbManager.requestPermission(dev, PendingIntent.getBroadcast(this, 0, permIntent, flags))
+        }
     }
 
     private fun connectUsb(dev: UsbDevice) {
+        tvUsbStatus.text = "● USB Başlatılıyor..."
+        tvUsbStatus.setTextColor(Color.parseColor("#D97706"))
         Thread {
             val ok = driver.open(usbManager, dev)
             uiHandler.post {
@@ -173,10 +196,151 @@ class MainActivity : AppCompatActivity() {
                     driver.startUdpStream(12345)
                     tuneChannel(currentIdx)
                 } else {
-                    tvUsbStatus.text = "● USB Başlatılamadı"
+                    tvUsbStatus.text = "● Hata: ${driver.lastError}"
+                    tvUsbStatus.setTextColor(Color.parseColor("#DC2626"))
                 }
             }
         }.start()
+    }
+
+    private fun loadMemory() {
+        val prefs = getSharedPreferences("hazo_prefs", MODE_PRIVATE)
+        lnbLow = prefs.getInt("lnb_low", 9750)
+        lnbHigh = prefs.getInt("lnb_high", 10600)
+        diseqcPort = prefs.getInt("diseqc", 0)
+        val savedJson = prefs.getString("channels_json", null)
+        if (!savedJson.isNullOrEmpty()) {
+            try {
+                val arr = JSONArray(savedJson)
+                if (arr.length() > 0) {
+                    channels.clear()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        channels.add(Channel(o.getInt("num"), o.getString("name"), o.getInt("freq"), o.getString("pol"), o.getInt("sr"), o.getInt("sid"), o.optString("tag", "HD")))
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        currentIdx = prefs.getInt("last_idx", 0).coerceIn(0, (channels.size - 1).coerceAtLeast(0))
+    }
+
+    private fun saveMemory() {
+        val arr = JSONArray()
+        channels.forEach { c ->
+            arr.put(JSONObject().apply {
+                put("num", c.num); put("name", c.name); put("freq", c.freq)
+                put("pol", c.pol); put("sr", c.sr); put("sid", c.sid); put("tag", c.tag)
+            })
+        }
+        getSharedPreferences("hazo_prefs", MODE_PRIVATE).edit()
+            .putInt("last_idx", currentIdx)
+            .putInt("lnb_low", lnbLow)
+            .putInt("lnb_high", lnbHigh)
+            .putInt("diseqc", diseqcPort)
+            .putString("channels_json", arr.toString())
+            .apply()
+    }
+
+    private fun moveSelectedChannel(delta: Int) {
+        val target = (currentIdx + delta).coerceIn(0, channels.size - 1)
+        if (target == currentIdx) return
+        val ch = channels.removeAt(currentIdx)
+        channels.add(target, ch)
+        channels.forEachIndexed { idx, item -> item.num = idx + 1 }
+        currentIdx = target
+        saveMemory()
+        adapter.notifyDataSetChanged()
+        tvChNum.text = "%04d".format(ch.num)
+    }
+
+    private fun openSettingsMenu() {
+        val items = arrayOf(
+            "🔌 USB OTG Yeniden Bağlan",
+            "🛰️ Anten & DiSEqC Ayarları ($lnbLow / $lnbHigh)",
+            "📋 Seçili Kanalı 1. Sıraya Taşı",
+            "🔧 USB Tanılama Bilgisi"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Hazo TV — Menü & Ayarlar")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> tryConnectUsb()
+                    1 -> showAntennaDialog()
+                    2 -> {
+                        if (currentIdx > 0) {
+                            val ch = channels.removeAt(currentIdx)
+                            channels.add(0, ch)
+                            channels.forEachIndexed { i, c -> c.num = i + 1 }
+                            currentIdx = 0
+                            saveMemory()
+                            adapter.notifyDataSetChanged()
+                            Toast.makeText(this, "${ch.name} 1. sıraya taşındı", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    3 -> AlertDialog.Builder(this)
+                        .setTitle("USB OTG Tanılama")
+                        .setMessage("Bağlı: ${driver.connected}\nDemod Hazır: ${driver.demodReady}\nDurum: ${driver.lastError.ifEmpty { "Bekleniyor" }}")
+                        .setPositiveButton("Tamam", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("Kapat", null)
+            .show()
+    }
+
+    private fun showAntennaDialog() {
+        val lay = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 20, 40, 10) }
+        val etLow = EditText(this).apply { hint = "LNB Alt (9750)"; setText(lnbLow.toString()) }
+        val etHigh = EditText(this).apply { hint = "LNB Üst (10600)"; setText(lnbHigh.toString()) }
+        val etDis = EditText(this).apply { hint = "DiSEqC (0-4)"; setText(diseqcPort.toString()) }
+        lay.addView(etLow); lay.addView(etHigh); lay.addView(etDis)
+        AlertDialog.Builder(this)
+            .setTitle("Anten & DiSEqC")
+            .setView(lay)
+            .setPositiveButton("Kaydet") { _, _ ->
+                lnbLow = etLow.text.toString().toIntOrNull() ?: 9750
+                lnbHigh = etHigh.text.toString().toIntOrNull() ?: 10600
+                diseqcPort = (etDis.text.toString().toIntOrNull() ?: 0).coerceIn(0, 4)
+                saveMemory()
+                Toast.makeText(this, "Anten ayarları kaydedildi", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
+    }
+
+    private fun isDockFocused(): Boolean {
+        val f = currentFocus ?: return false
+        return f.id in setOf(R.id.btnDockPrev, R.id.btnDockNext, R.id.btnDockList, R.id.btnDockInfo, R.id.btnDockMenu)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val listOpen = chListPanel.visibility == View.VISIBLE
+        val dockFocused = isDockFocused()
+        showDockBriefly()
+        when (keyCode) {
+            KeyEvent.KEYCODE_CHANNEL_UP -> { stepChannel(1); return true }
+            KeyEvent.KEYCODE_CHANNEL_DOWN -> { stepChannel(-1); return true }
+            KeyEvent.KEYCODE_DPAD_UP -> if (!listOpen && !dockFocused) { stepChannel(1); return true }
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (!listOpen && !dockFocused) { stepChannel(-1); return true }
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (!listOpen && !dockFocused) { openChList(); return true }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (listOpen) { closeChList(); return true }
+                if (!dockFocused) { showBannerBriefly(); return true }
+            }
+            KeyEvent.KEYCODE_BACK -> {
+                if (listOpen) { closeChList(); return true }
+                if (dockFocused) { findViewById<PlayerView>(R.id.playerView).requestFocus(); return true }
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                if (!listOpen && !dockFocused) { toggleBanner(); showDockBriefly(); return true }
+            }
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_M -> { openSettingsMenu(); return true }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun stepChannel(delta: Int) {
@@ -186,7 +350,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun tuneChannel(idx: Int) {
         currentIdx = idx
-        getSharedPreferences("hazo_prefs", MODE_PRIVATE).edit().putInt("last_idx", idx).apply()
+        saveMemory()
         val ch = channels[idx]
         tvChNum.text = "%04d".format(ch.num)
         tvChName.text = "${ch.name}  [${ch.tag}]"
@@ -195,7 +359,7 @@ class MainActivity : AppCompatActivity() {
 
         if (driver.connected) {
             Thread {
-                val st = driver.tuneTransponder(ch.freq, ch.pol, ch.sr)
+                val st = driver.tuneTransponder(ch.freq, ch.pol, ch.sr, lnbLow, lnbHigh, diseqcPort)
                 uiHandler.post {
                     tvSignal.text = "Sinyal %${st.strengthPct} • Kalite %${st.qualityPct}"
                     player?.apply {
@@ -208,25 +372,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openChList() {
-        chListPanel.visibility = View.VISIBLE
-        rvChannels.requestFocus()
-    }
-
-    private fun closeChList() {
-        chListPanel.visibility = View.GONE
-    }
-
-    private fun toggleBanner() {
-        if (infoBanner.visibility == View.VISIBLE) infoBanner.visibility = View.GONE
-        else showBannerBriefly()
-    }
-
-    private fun showBannerBriefly() {
-        infoBanner.visibility = View.VISIBLE
-        uiHandler.removeCallbacks(hideBannerRun)
-        uiHandler.postDelayed(hideBannerRun, 5000)
-    }
+    private fun openChList() { chListPanel.visibility = View.VISIBLE; rvChannels.requestFocus() }
+    private fun closeChList() { chListPanel.visibility = View.GONE }
+    private fun toggleChList() { if (chListPanel.visibility == View.VISIBLE) closeChList() else openChList() }
+    private fun toggleBanner() { if (infoBanner.visibility == View.VISIBLE) infoBanner.visibility = View.GONE else showBannerBriefly() }
+    private fun showBannerBriefly() { infoBanner.visibility = View.VISIBLE; uiHandler.removeCallbacks(hideBannerRun); uiHandler.postDelayed(hideBannerRun, 5000) }
+    private fun showDockBriefly() { bottomDock.visibility = View.VISIBLE; uiHandler.removeCallbacks(hideDockRun); uiHandler.postDelayed(hideDockRun, 5000) }
 
     override fun onDestroy() {
         super.onDestroy()
@@ -239,11 +390,15 @@ class MainActivity : AppCompatActivity() {
         inner class VH(val tv: TextView) : RecyclerView.ViewHolder(tv)
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val tv = TextView(parent.context).apply {
-                setPadding(24, 22, 24, 22)
+                setPadding(24, 20, 24, 20)
                 textSize = 14f
-                setTextColor(Color.parseColor("#1E293B"))
+                setTextColor(Color.parseColor("#0F172A"))
+                setBackgroundResource(R.drawable.btn_glass_selector)
                 isFocusable = true
                 isClickable = true
+                setOnFocusChangeListener { _, hasFocus ->
+                    setTextColor(if (hasFocus) Color.WHITE else Color.parseColor("#0F172A"))
+                }
             }
             return VH(tv)
         }

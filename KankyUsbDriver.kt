@@ -1,7 +1,6 @@
 package com.hazotv.app
 
 import android.content.Context
-import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
@@ -34,9 +33,13 @@ class KankyUsbDriver(private val context: Context) {
     private var epTx: UsbEndpoint? = null
     private var epRx: UsbEndpoint? = null
     private var epTs: UsbEndpoint? = null
-    private var seq = 0
+    private var seq = 0xFF
+    private val cmdLock = Any()
+
     @Volatile var connected = false
+    @Volatile var demodReady = false
     @Volatile var streaming = false
+    var lastError: String = ""
     private var streamThread: Thread? = null
 
     fun findDevice(usbManager: UsbManager): UsbDevice? {
@@ -44,7 +47,13 @@ class KankyUsbDriver(private val context: Context) {
     }
 
     fun open(usbManager: UsbManager, device: UsbDevice): Boolean {
-        val c = usbManager.openDevice(device) ?: return false
+        lastError = ""
+        val c = usbManager.openDevice(device)
+        if (c == null) {
+            lastError = "openDevice null (izin verilmedi)"
+            return false
+        }
+        epTx = null; epRx = null; epTs = null
         for (i in 0 until device.interfaceCount) {
             val intf = device.getInterface(i)
             c.claimInterface(intf, true)
@@ -58,38 +67,57 @@ class KankyUsbDriver(private val context: Context) {
             }
         }
         if (epTx == null || epRx == null || epTs == null) {
+            lastError = "Endpoint bulunamadı (TX=$epTx RX=$epRx TS=$epTs)"
             c.close()
             return false
         }
         conn = c
         connected = true
+        seq = 0xFF
         return coldInit()
     }
 
-    private fun nextSeq(): Int {
-        seq = (seq + 1) and 0xFF
-        return seq
+    private fun it9300Checksum(body: ByteArray): Int {
+        var s = 0
+        var i = 0
+        while (i < body.size - 1) {
+            s += ((body[i].toInt() and 0xFF) shl 8) or (body[i + 1].toInt() and 0xFF)
+            i += 2
+        }
+        if (body.size % 2 == 1) {
+            s += (body.last().toInt() and 0xFF) shl 8
+        }
+        return s.inv() and 0xFFFF
     }
 
-    private fun it930xCmd(cmd: Int, payload: ByteArray): ByteArray {
-        val c = conn ?: return ByteArray(0)
-        val tx = epTx ?: return ByteArray(0)
-        val rx = epRx ?: return ByteArray(0)
-        val total = 3 + payload.size
-        val pkt = ByteArray(1 + total + 2)
-        pkt[0] = total.toByte()
-        pkt[1] = 0x00
-        pkt[2] = cmd.toByte()
-        pkt[3] = nextSeq().toByte()
-        System.arraycopy(payload, 0, pkt, 4, payload.size)
-        var csum = 0
-        for (i in 1 until 4 + payload.size) csum = (csum + (pkt[i].toInt() and 0xFF)) and 0xFFFF
-        pkt[pkt.size - 2] = ((csum shr 8) and 0xFF).toByte()
-        pkt[pkt.size - 1] = (csum and 0xFF).toByte()
-        c.bulkTransfer(tx, pkt, pkt.size, 1500)
-        val buf = ByteArray(512)
-        val n = c.bulkTransfer(rx, buf, buf.size, 1500)
-        return if (n > 0) buf.copyOf(n) else ByteArray(0)
+    private fun it930xCmd(cmd: Int, payload: ByteArray, timeoutMs: Int = 1500): ByteArray {
+        val c = conn ?: throw IllegalStateException("USB kapalı")
+        val tx = epTx ?: throw IllegalStateException("EP_TX yok")
+        val rx = epRx ?: throw IllegalStateException("EP_RX yok")
+        synchronized(cmdLock) {
+            seq = (seq + 1) and 0xFF
+            val body = ByteArray(3 + payload.size)
+            body[0] = 0x00
+            body[1] = cmd.toByte()
+            body[2] = seq.toByte()
+            System.arraycopy(payload, 0, body, 3, payload.size)
+
+            val csum = it9300Checksum(body)
+            val frame = ByteArray(1 + body.size + 2)
+            frame[0] = (body.size + 2).toByte()
+            System.arraycopy(body, 0, frame, 1, body.size)
+            frame[frame.size - 2] = ((csum shr 8) and 0xFF).toByte()
+            frame[frame.size - 1] = (csum and 0xFF).toByte()
+
+            val wr = c.bulkTransfer(tx, frame, frame.size, timeoutMs)
+            if (wr < 0) throw IllegalStateException("bulk write hata cmd=0x${cmd.toString(16)}")
+
+            val buf = ByteArray(512)
+            val rd = c.bulkTransfer(rx, buf, buf.size, timeoutMs)
+            if (rd < 5) throw IllegalStateException("kısa yanıt ($rd bayt) cmd=0x${cmd.toString(16)}")
+            if (buf[2].toInt() != 0) throw IllegalStateException("IT9300 durum=0x${buf[2].toInt() and 0xFF}")
+            return buf.copyOfRange(3, rd - 2)
+        }
     }
 
     private fun i2cWrite(addr: Int, data: ByteArray) {
@@ -102,8 +130,7 @@ class KankyUsbDriver(private val context: Context) {
     }
 
     private fun i2cRead(addr: Int, len: Int): ByteArray {
-        val resp = it930xCmd(0x2A, byteArrayOf(len.toByte(), I2C_BUS.toByte(), addr.toByte()))
-        return if (resp.size >= 3 + len + 2) resp.copyOfRange(3, 3 + len) else ByteArray(len)
+        return it930xCmd(0x2A, byteArrayOf(len.toByte(), I2C_BUS.toByte(), addr.toByte()))
     }
 
     private fun hexToBytes(hex: String): ByteArray {
@@ -118,19 +145,45 @@ class KankyUsbDriver(private val context: Context) {
         return try {
             val jsonStr = context.assets.open("kanky_cold_init.json").bufferedReader().use { it.readText() }
             val root = JSONObject(jsonStr)
-            val fw = root.getJSONArray("it930x_fw_chunks")
-            for (i in 0 until fw.length()) it930xCmd(0x29, hexToBytes(fw.getString(i)))
-            it930xCmd(0x23, byteArrayOf())
+
+            // 1. Check IT9300 firmware
+            val fwInfo = try { it930xCmd(0x09, byteArrayOf(0x01)) } catch (_: Exception) { ByteArray(0) }
+            val needsFw = fwInfo.size < 4 || fwInfo.all { it.toInt() == 0 }
+            if (needsFw) {
+                val fw = root.getJSONArray("it9300_fw_chunks")
+                for (i in 0 until fw.length()) {
+                    it930xCmd(0x29, hexToBytes(fw.getString(i)), 2000)
+                }
+                it930xCmd(0x23, byteArrayOf(), 2000)
+                Thread.sleep(50)
+            }
+
+            // 2. IT9300 EP4 / TS / GPIO reset registers
+            val regs = root.getJSONArray("it9300_reg_writes")
+            for (i in 0 until regs.length()) {
+                it930xCmd(0x01, hexToBytes(regs.getString(i)))
+            }
             Thread.sleep(50)
-            val regs = root.getJSONArray("it930x_reg_writes")
-            for (i in 0 until regs.length()) it930xCmd(0x01, hexToBytes(regs.getString(i)))
-            val i2c = root.getJSONArray("i2c_init")
+
+            // 3. AVL62X1 + RDA5815M init
+            val i2c = root.getJSONArray("avl_rda_i2c_writes")
             for (i in 0 until i2c.length()) {
                 val arr = i2c.getJSONArray(i)
-                i2cWrite(arr.getInt(0), hexToBytes(arr.getString(1)))
+                val addr = arr.getInt(0)
+                val hex = arr.getString(1)
+                i2cWrite(addr, hexToBytes(hex))
+                if (addr == AVL_ADDR) {
+                    if (hex == "0002000018") waitAvlReady(1500)
+                    else if (hex == "0002000001") waitAvlReady(800)
+                    else if (hex == "11005000200000") Thread.sleep(20)
+                }
             }
+            demodReady = true
+            lastError = "Hazır"
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            demodReady = false
+            lastError = e.message ?: e.toString()
             false
         }
     }
@@ -149,50 +202,103 @@ class KankyUsbDriver(private val context: Context) {
         i2cWrite(AVL_ADDR, b.array())
     }
 
+    private fun avlWriteBytes(reg: Int, data: ByteArray) {
+        val b = ByteArray(3 + data.size)
+        b[0] = (reg shr 16).toByte(); b[1] = (reg shr 8).toByte(); b[2] = reg.toByte()
+        System.arraycopy(data, 0, b, 3, data.size)
+        i2cWrite(AVL_ADDR, b)
+    }
+
     private fun avlReadBytes(reg: Int, len: Int): ByteArray {
         i2cWrite(AVL_ADDR, byteArrayOf((reg shr 16).toByte(), (reg shr 8).toByte(), reg.toByte()))
         return i2cRead(AVL_ADDR, len)
     }
 
-    fun tuneTransponder(freqMhz: Int, pol: String, srKsps: Int): SignalStatus {
-        if (!connected) return SignalStatus(false, 0, 0)
-        val highBand = freqMhz >= 11700
-        val lo = if (highBand) 10600 else 9750
-        val ifMhz = abs(freqMhz - lo)
-        val isH = pol.uppercase() == "H"
+    private fun waitAvlReady(timeoutMs: Long = 1000L) {
+        val t0 = System.currentTimeMillis()
+        while (System.currentTimeMillis() - t0 < timeoutMs) {
+            val r = avlReadBytes(0x000200, 2)
+            if (r.size >= 2 && r[0].toInt() == 0 && r[1].toInt() == 0) return
+            Thread.sleep(10)
+        }
+    }
 
-        // RDA5815M PLL
+    private fun tuneRda5815m(ifMhz: Int, srKsps: Int) {
+        avlWriteU32(0x11801C, 0x00000107)
+        i2cWrite(RDA_ADDR, byteArrayOf(0x05, 0x00))
+        i2cWrite(RDA_ADDR, byteArrayOf(0x05, 0x70))
+
         val fw = ifMhz.toLong() * 0x12F68L
         val r0b = if (srKsps <= 3999) 0x44 else (0x40 or min(0x28, srKsps / 1000))
         i2cWrite(RDA_ADDR, byteArrayOf(0x07, ((fw shr 24) and 0xFF).toByte(), ((fw shr 16) and 0xFF).toByte(), ((fw shr 8) and 0xFF).toByte(), (fw and 0xFF).toByte(), r0b.toByte()))
         i2cWrite(RDA_ADDR, byteArrayOf(0x05, 0x70, 0x05))
+        Thread.sleep(15)
+        avlWriteU32(0x11801C, 0x00000100)
+    }
 
-        // LNB 13V/18V + 22kHz
-        avlWriteU32(0x12000C, 1)
-        avlWriteU32(0x120008, if (isH) 1 else 0)
-        avlWriteU32(0x16C000, if (highBand) 0x01 else 0x00)
-        Thread.sleep(40)
+    fun tuneTransponder(freqMhz: Int, pol: String, srKsps: Int, lnbLow: Int = 9750, lnbHigh: Int = 10600, diseqcPort: Int = 0): SignalStatus {
+        if (!connected || !demodReady) return SignalStatus(false, 0, 0)
+        val highBand = freqMhz >= 11700
+        val lo = if (highBand) lnbHigh else lnbLow
+        val ifMhz = abs(freqMhz - lo)
+        val isH = pol.uppercase() == "H"
 
-        avlWriteU16(0x000824, 0x0003)
-        Thread.sleep(20)
-        avlWriteU32(0x000840, srKsps * 1000)
-        avlWriteU16(0x000824, 0x0002)
+        try {
+            tuneRda5815m(ifMhz, srKsps)
 
-        repeat(25) {
+            avlWriteU32(0x12000C, 0)
+            avlWriteU32(0x120008, 0)
+            avlWriteU32(0x12000C, 1)
+            avlWriteU32(0x120008, if (isH) 1 else 0)
+
+            // 22kHz tone
+            val ctrl = ByteBuffer.wrap(avlReadBytes(0x16C000, 4)).order(ByteOrder.BIG_ENDIAN).int
+            avlWriteU32(0x16C000, if (highBand) (ctrl or 0x01) else (ctrl and 0x01.inv()))
             Thread.sleep(40)
-            val st = getSignalStatus()
-            if (st.locked) return st
+
+            waitAvlReady()
+            avlWriteU16(0x000200, 0x0003)
+            waitAvlReady()
+
+            avlWriteBytes(0x000851, byteArrayOf(0x00))
+            avlWriteBytes(0x000852, byteArrayOf(0x01))
+            avlWriteU32(0x000840, srKsps * 1000)
+            avlWriteU32(0x000830, 0x00000000)
+            avlWriteU32(0x00085C, 0x00800000)
+            avlWriteBytes(0xA00605, byteArrayOf(0xFF.toByte()))
+            avlWriteBytes(0xA0060A, byteArrayOf(0x00))
+            avlWriteBytes(0xA00604, byteArrayOf(0x00))
+
+            waitAvlReady()
+            avlWriteU16(0x000200, 0x0002)
+            waitAvlReady()
+
+            repeat(30) {
+                Thread.sleep(40)
+                val st = getSignalStatus()
+                if (st.locked) return st
+            }
+        } catch (e: Exception) {
+            lastError = e.message ?: e.toString()
         }
         return getSignalStatus()
     }
 
     fun getSignalStatus(): SignalStatus {
-        if (!connected) return SignalStatus(false, 0, 0)
-        val fec = avlReadBytes(0x000A00, 1).firstOrNull()?.toInt() ?: 0
-        val demod = avlReadBytes(0x000A04, 1).firstOrNull()?.toInt() ?: 0
-        val sync = avlReadBytes(0x000A08, 1).firstOrNull()?.toInt() ?: 0
-        val locked = (fec == 1 && demod == 1 && sync == 1)
-        return SignalStatus(locked, if (locked) 85 else 20, if (locked) 72 else 0)
+        if (!connected || !demodReady) return SignalStatus(false, 0, 0)
+        return try {
+            val fec = avlReadBytes(0x000A00, 1).firstOrNull()?.toInt()?.and(0xFF) ?: 0
+            val demod = avlReadBytes(0x000A04, 1).firstOrNull()?.toInt()?.and(0xFF) ?: 0
+            val sync = avlReadBytes(0x000A08, 1).firstOrNull()?.toInt()?.and(0xFF) ?: 0
+            val snrBytes = avlReadBytes(0x000A42, 2)
+            val snrRaw = if (snrBytes.size >= 2) ByteBuffer.wrap(snrBytes).order(ByteOrder.BIG_ENDIAN).short.toInt() and 0xFFFF else 0
+            val locked = (fec == 1 && demod == 1 && sync == 1)
+            val snrDb = snrRaw / 100.0
+            val q = if (locked) min(100, ((snrDb / 18.0) * 100).toInt().coerceAtLeast(10)) else 0
+            SignalStatus(locked, if (locked) 85 else 20, q)
+        } catch (_: Exception) {
+            SignalStatus(false, 0, 0)
+        }
     }
 
     fun startUdpStream(udpPort: Int = 12345) {
@@ -222,6 +328,7 @@ class KankyUsbDriver(private val context: Context) {
     fun close() {
         streaming = false
         connected = false
+        demodReady = false
         try { conn?.close() } catch (_: Exception) {}
         conn = null
     }
