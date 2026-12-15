@@ -16,7 +16,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
-        android:layout_margin="18dp"
+        android:layout_margin="16dp"
         android:background="@drawable/liquid_glass_bg"
         android:orientation="horizontal"
         android:padding="14dp"
@@ -57,24 +57,69 @@
         </LinearLayout>
 
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="175dp"
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:gravity="end">
 
-            <TextView
-                android:id="@+id/tvSignal"
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Sinyal %0 • Kalite %0"
-                android:textColor="#1E293B"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/tvStrengthLbl"
+                    android:layout_width="76dp"
+                    android:layout_height="wrap_content"
+                    android:text="Sinyal %0"
+                    android:textColor="#1E293B"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <ProgressBar
+                    android:id="@+id/pbStrength"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="0dp"
+                    android:layout_height="8dp"
+                    android:layout_weight="1"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressTint="#0284C7" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:layout_marginTop="3dp">
+
+                <TextView
+                    android:id="@+id/tvQualityLbl"
+                    android:layout_width="76dp"
+                    android:layout_height="wrap_content"
+                    android:text="Kalite %0"
+                    android:textColor="#1E293B"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <ProgressBar
+                    android:id="@+id/pbQuality"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="0dp"
+                    android:layout_height="8dp"
+                    android:layout_weight="1"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressTint="#16A34A" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvUsbStatus"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
                 android:text="● USB OTG Bekleniyor"
                 android:textColor="#DC2626"
                 android:textSize="11sp"
@@ -85,12 +130,10 @@
     <!-- Left Liquid Glass Channel List -->
     <LinearLayout
         android:id="@+id/chListPanel"
-        android:layout_width="320dp"
+        android:layout_width="335dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
-        android:layout_marginStart="16dp"
-        android:layout_marginTop="16dp"
-        android:layout_marginBottom="78dp"
+        android:layout_margin="14dp"
         android:background="@drawable/liquid_glass_bg"
         android:orientation="vertical"
         android:padding="12dp"
@@ -101,7 +144,7 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:paddingBottom="8dp">
+            android:paddingBottom="6dp">
 
             <ImageView
                 android:layout_width="24dp"
@@ -129,6 +172,66 @@
                 android:clickable="true" />
         </LinearLayout>
 
+        <!-- FHD / HD / 4K Filter Row -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingBottom="6dp">
+
+            <Button
+                android:id="@+id/btnFilterAll"
+                android:layout_margin="2dp"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_weight="1"
+                android:text="Tümü"
+                android:textSize="10sp"
+                android:textColor="#0F172A"
+                android:background="@android:color/transparent"
+                android:focusable="true"
+                android:clickable="true" />
+
+            <Button
+                android:id="@+id/btnFilterFhd"
+                android:layout_margin="2dp"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_weight="1"
+                android:text="FHD"
+                android:textSize="10sp"
+                android:textColor="#0F172A"
+                android:background="@android:color/transparent"
+                android:focusable="true"
+                android:clickable="true" />
+
+            <Button
+                android:id="@+id/btnFilterHd"
+                android:layout_margin="2dp"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_weight="1"
+                android:text="HD"
+                android:textSize="10sp"
+                android:textColor="#0F172A"
+                android:background="@android:color/transparent"
+                android:focusable="true"
+                android:clickable="true" />
+
+            <Button
+                android:id="@+id/btnFilter4k"
+                android:layout_margin="2dp"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_weight="1"
+                android:text="4K"
+                android:textSize="10sp"
+                android:textColor="#0F172A"
+                android:background="@android:color/transparent"
+                android:focusable="true"
+                android:clickable="true" />
+        </LinearLayout>
+
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/rvChannels"
             android:layout_width="match_parent"
@@ -144,12 +247,12 @@
 
             <Button
                 android:id="@+id/btnListUp"
-                android:layout_margin="3dp"
+                android:layout_margin="2dp"
                 android:layout_width="0dp"
-                android:layout_height="36dp"
+                android:layout_height="34dp"
                 android:layout_weight="1"
                 android:text="▲ Taşı"
-                android:textSize="11sp"
+                android:textSize="10sp"
                 android:textColor="#0F172A"
                 android:background="@android:color/transparent"
                 android:focusable="true"
@@ -157,12 +260,25 @@
 
             <Button
                 android:id="@+id/btnListDown"
-                android:layout_margin="3dp"
+                android:layout_margin="2dp"
                 android:layout_width="0dp"
-                android:layout_height="36dp"
+                android:layout_height="34dp"
                 android:layout_weight="1"
                 android:text="▼ Taşı"
-                android:textSize="11sp"
+                android:textSize="10sp"
+                android:textColor="#0F172A"
+                android:background="@android:color/transparent"
+                android:focusable="true"
+                android:clickable="true" />
+
+            <Button
+                android:id="@+id/btnListJump"
+                android:layout_margin="2dp"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:text="# Sıra"
+                android:textSize="10sp"
                 android:textColor="#0F172A"
                 android:background="@android:color/transparent"
                 android:focusable="true"
@@ -170,12 +286,12 @@
 
             <Button
                 android:id="@+id/btnListMenu"
-                android:layout_margin="3dp"
+                android:layout_margin="2dp"
                 android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
+                android:layout_height="34dp"
+                android:layout_weight="1.2"
                 android:text="⚙ Ayarlar"
-                android:textSize="11sp"
+                android:textSize="10sp"
                 android:textColor="#0F172A"
                 android:background="@android:color/transparent"
                 android:focusable="true"
@@ -192,96 +308,4 @@
             android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>
-
-    <!-- Bottom Liquid Glass Control Dock -->
-    <LinearLayout
-        android:id="@+id/bottomDock"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="14dp"
-        android:background="@drawable/liquid_glass_bg"
-        android:orientation="horizontal"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
-        android:paddingTop="5dp"
-        android:paddingBottom="5dp">
-
-        <Button
-            android:id="@+id/btnDockPrev"
-            android:layout_margin="3dp"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:text="◀ CH-"
-            android:textColor="#0F172A"
-            android:textSize="12sp"
-            android:background="@android:color/transparent"
-            android:focusable="true"
-            android:clickable="true" />
-
-        <Button
-            android:id="@+id/btnDockNext"
-            android:layout_margin="3dp"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:text="CH+ ▶"
-            android:textColor="#0F172A"
-            android:textSize="12sp"
-            android:background="@android:color/transparent"
-            android:focusable="true"
-            android:clickable="true" />
-
-        <Button
-            android:id="@+id/btnDockList"
-            android:layout_margin="3dp"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:text="☰ Kanallar"
-            android:textColor="#0F172A"
-            android:textSize="12sp"
-            android:background="@android:color/transparent"
-            android:focusable="true"
-            android:clickable="true" />
-
-        <Button
-            android:id="@+id/btnDockInfo"
-            android:layout_margin="3dp"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:text="ℹ Bilgi"
-            android:textColor="#0F172A"
-            android:textSize="12sp"
-            android:background="@android:color/transparent"
-            android:focusable="true"
-            android:clickable="true" />
-
-        <Button
-            android:id="@+id/btnDockMenu"
-            android:layout_margin="3dp"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:text="⚙ Ayarlar"
-            android:textColor="#0F172A"
-            android:textSize="12sp"
-            android:background="@android:color/transparent"
-            android:focusable="true"
-            android:clickable="true" />
-    </LinearLayout>
-
-    <!-- Always-visible corner Settings pill -->
-    <Button
-        android:id="@+id/btnAlwaysMenu"
-        android:layout_width="wrap_content"
-        android:layout_height="38dp"
-        android:layout_gravity="bottom|end"
-        android:layout_marginEnd="16dp"
-        android:layout_marginBottom="14dp"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp"
-        android:text="⚙ Ayarlar"
-        android:textColor="#0F172A"
-        android:textSize="12sp"
-        android:textStyle="bold"
-        android:focusable="true"
-        android:clickable="true" />
 </FrameLayout>

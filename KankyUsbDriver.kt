@@ -12,6 +12,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.Charset
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -26,9 +27,20 @@ class KankyUsbDriver(private val context: Context) {
         const val I2C_BUS = 3
         const val AVL_ADDR = 0x28
         const val RDA_ADDR = 0x18
+        const val TS_PACKET_SIZE = 188
+        const val UDP_BATCH_BYTES = TS_PACKET_SIZE * 7
     }
 
     data class SignalStatus(val locked: Boolean, val strengthPct: Int, val qualityPct: Int)
+    data class ScannedChannel(
+        val num: Int,
+        val name: String,
+        val freq: Int,
+        val pol: String,
+        val sr: Int,
+        val sid: Int,
+        val tag: String
+    )
 
     private var conn: UsbDeviceConnection? = null
     private var epTx: UsbEndpoint? = null
@@ -36,12 +48,16 @@ class KankyUsbDriver(private val context: Context) {
     private var epTs: UsbEndpoint? = null
     private var seq = 0xFF
     private val cmdLock = Any()
+    private val openLock = Any()
 
     @Volatile var connected = false
     @Volatile var demodReady = false
     @Volatile var streaming = false
+    @Volatile var isOpening = false
     var lastError: String = ""
     private var streamThread: Thread? = null
+
+    @Volatile var rawPacketCallback: ((ByteArray) -> Unit)? = null
 
     fun findDevice(usbManager: UsbManager): UsbDevice? {
         return usbManager.deviceList.values.firstOrNull { it.vendorId == VID && it.productId == PID }
@@ -74,40 +90,53 @@ class KankyUsbDriver(private val context: Context) {
     }
 
     fun open(usbManager: UsbManager, device: UsbDevice): Boolean {
-        lastError = ""
-        val c = usbManager.openDevice(device)
-        if (c == null) {
-            lastError = "openDevice null (USB OTG izni verilmedi)"
-            return false
-        }
-        epTx = null; epRx = null; epTs = null
-        var claimed = 0
-        for (i in 0 until device.interfaceCount) {
-            val intf = device.getInterface(i)
-            if (c.claimInterface(intf, true)) {
-                claimed++
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    try { c.setInterface(intf) } catch (_: Exception) {}
+        synchronized(openLock) {
+            if (connected && demodReady) return true
+            isOpening = true
+            try {
+                lastError = ""
+                try { conn?.close() } catch (_: Exception) {}
+                conn = null
+                connected = false
+                demodReady = false
+
+                val c = usbManager.openDevice(device)
+                if (c == null) {
+                    lastError = "openDevice null (USB OTG izni verilmedi)"
+                    return false
                 }
-            }
-            for (e in 0 until intf.endpointCount) {
-                val ep = intf.getEndpoint(e)
-                when (ep.address) {
-                    EP_TX_ADDR -> epTx = ep
-                    EP_RX_ADDR -> epRx = ep
-                    EP_TS_ADDR -> epTs = ep
+                epTx = null; epRx = null; epTs = null
+                var claimed = 0
+                for (i in 0 until device.interfaceCount) {
+                    val intf = device.getInterface(i)
+                    if (c.claimInterface(intf, true)) {
+                        claimed++
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            try { c.setInterface(intf) } catch (_: Exception) {}
+                        }
+                    }
+                    for (e in 0 until intf.endpointCount) {
+                        val ep = intf.getEndpoint(e)
+                        when (ep.address) {
+                            EP_TX_ADDR -> epTx = ep
+                            EP_RX_ADDR -> epRx = ep
+                            EP_TS_ADDR -> epTs = ep
+                        }
+                    }
                 }
+                if (epTx == null || epRx == null || epTs == null) {
+                    lastError = "Endpoint eksik (claimed=$claimed, TX=${epTx != null}, RX=${epRx != null}, TS=${epTs != null})"
+                    c.close()
+                    return false
+                }
+                conn = c
+                connected = true
+                seq = 0xFF
+                return coldInit()
+            } finally {
+                isOpening = false
             }
         }
-        if (epTx == null || epRx == null || epTs == null) {
-            lastError = "Endpoint eksik (claimed=$claimed, TX=${epTx != null}, RX=${epRx != null}, TS=${epTs != null})"
-            c.close()
-            return false
-        }
-        conn = c
-        connected = true
-        seq = 0xFF
-        return coldInit()
     }
 
     private fun it9300Checksum(body: ByteArray): Int {
@@ -123,7 +152,7 @@ class KankyUsbDriver(private val context: Context) {
         return s.inv() and 0xFFFF
     }
 
-    private fun it930xCmd(cmd: Int, payload: ByteArray, timeoutMs: Int = 1500): ByteArray {
+    private fun it930xCmd(cmd: Int, payload: ByteArray, timeoutMs: Int = 1800): ByteArray {
         val c = conn ?: throw IllegalStateException("USB kapalı")
         val tx = epTx ?: throw IllegalStateException("EP_TX yok")
         val rx = epRx ?: throw IllegalStateException("EP_RX yok")
@@ -184,10 +213,10 @@ class KankyUsbDriver(private val context: Context) {
             if (needsFw) {
                 val fw = root.getJSONArray("it9300_fw_chunks")
                 for (i in 0 until fw.length()) {
-                    it930xCmd(0x29, hexToBytes(fw.getString(i)), 2000)
+                    it930xCmd(0x29, hexToBytes(fw.getString(i)), 2500)
                 }
-                it930xCmd(0x23, byteArrayOf(), 2000)
-                Thread.sleep(50)
+                it930xCmd(0x23, byteArrayOf(), 2500)
+                Thread.sleep(60)
             }
 
             val regs = root.getJSONArray("it9300_reg_writes")
@@ -266,51 +295,65 @@ class KankyUsbDriver(private val context: Context) {
         avlWriteU32(0x11801C, 0x00000100)
     }
 
-    fun tuneTransponder(freqMhz: Int, pol: String, srKsps: Int, lnbLow: Int = 9750, lnbHigh: Int = 10600, diseqcPort: Int = 0): SignalStatus {
-        if (!connected || !demodReady) return SignalStatus(false, 0, 0)
-        val highBand = freqMhz >= 11700
-        val lo = if (highBand) lnbHigh else lnbLow
-        val ifMhz = abs(freqMhz - lo)
-        val isH = pol.uppercase() == "H"
-
+    private fun sendDiseqc(port: Int, isH: Boolean, highBand: Boolean) {
+        if (port !in 1..4) return
         try {
-            tuneRda5815m(ifMhz, srKsps)
+            val sw = ((port - 1) shl 2) or (if (isH) 2 else 0) or (if (highBand) 1 else 0)
+            val msg = (0xE0 shl 24) or (0x10 shl 16) or (0x38 shl 8) or (0xF0 or sw)
+            avlWriteU32(0x16C010, msg)
+            avlWriteU32(0x16C004, 0x04000001)
+            Thread.sleep(50)
+        } catch (_: Exception) {}
+    }
 
-            avlWriteU32(0x12000C, 0)
-            avlWriteU32(0x120008, 0)
-            avlWriteU32(0x12000C, 1)
-            avlWriteU32(0x120008, if (isH) 1 else 0)
+    fun tuneTransponder(freqMhz: Int, pol: String, srKsps: Int, lnbLow: Int = 9750, lnbHigh: Int = 10600, diseqcPort: Int = 0): SignalStatus {
+        synchronized(openLock) {
+            if (!connected || !demodReady) return SignalStatus(false, 0, 0)
+            val highBand = freqMhz >= 11700
+            val lo = if (highBand) lnbHigh else lnbLow
+            val ifMhz = abs(freqMhz - lo)
+            val isH = pol.uppercase() == "H"
 
-            val ctrl = ByteBuffer.wrap(avlReadBytes(0x16C000, 4)).order(ByteOrder.BIG_ENDIAN).int
-            avlWriteU32(0x16C000, if (highBand) (ctrl or 0x01) else (ctrl and 0x01.inv()))
-            Thread.sleep(40)
+            try {
+                tuneRda5815m(ifMhz, srKsps)
 
-            waitAvlReady()
-            avlWriteU16(0x000200, 0x0003)
-            waitAvlReady()
+                avlWriteU32(0x12000C, 0)
+                avlWriteU32(0x120008, 0)
+                avlWriteU32(0x12000C, 1)
+                avlWriteU32(0x120008, if (isH) 1 else 0)
 
-            avlWriteBytes(0x000851, byteArrayOf(0x00))
-            avlWriteBytes(0x000852, byteArrayOf(0x01))
-            avlWriteU32(0x000840, srKsps * 1000)
-            avlWriteU32(0x000830, 0x00000000)
-            avlWriteU32(0x00085C, 0x00800000)
-            avlWriteBytes(0xA00605, byteArrayOf(0xFF.toByte()))
-            avlWriteBytes(0xA0060A, byteArrayOf(0x00))
-            avlWriteBytes(0xA00604, byteArrayOf(0x00))
-
-            waitAvlReady()
-            avlWriteU16(0x000200, 0x0002)
-            waitAvlReady()
-
-            repeat(30) {
+                val ctrl = ByteBuffer.wrap(avlReadBytes(0x16C000, 4)).order(ByteOrder.BIG_ENDIAN).int
+                avlWriteU32(0x16C000, if (highBand) (ctrl or 0x01) else (ctrl and 0x01.inv()))
                 Thread.sleep(40)
-                val st = getSignalStatus()
-                if (st.locked) return st
+                if (diseqcPort in 1..4) sendDiseqc(diseqcPort, isH, highBand)
+
+                waitAvlReady()
+                avlWriteU16(0x000200, 0x0003)
+                waitAvlReady()
+
+                avlWriteBytes(0x000851, byteArrayOf(0x00))
+                avlWriteBytes(0x000852, byteArrayOf(0x01))
+                avlWriteU32(0x000840, srKsps * 1000)
+                avlWriteU32(0x000830, 0x00000000)
+                avlWriteU32(0x00085C, 0x00800000)
+                avlWriteBytes(0xA00605, byteArrayOf(0xFF.toByte()))
+                avlWriteBytes(0xA0060A, byteArrayOf(0x00))
+                avlWriteBytes(0xA00604, byteArrayOf(0x00))
+
+                waitAvlReady()
+                avlWriteU16(0x000200, 0x0002)
+                waitAvlReady()
+
+                repeat(30) {
+                    Thread.sleep(40)
+                    val st = getSignalStatus()
+                    if (st.locked) return st
+                }
+            } catch (e: Exception) {
+                lastError = e.message ?: e.toString()
             }
-        } catch (e: Exception) {
-            lastError = e.message ?: e.toString()
+            return getSignalStatus()
         }
-        return getSignalStatus()
     }
 
     fun getSignalStatus(): SignalStatus {
@@ -337,28 +380,399 @@ class KankyUsbDriver(private val context: Context) {
             val sock = DatagramSocket()
             val addr = InetAddress.getByName("127.0.0.1")
             val buf = ByteArray(16384)
+            val acc = ByteArray(65536)
+            var accLen = 0
+            val batch = ByteArray(UDP_BATCH_BYTES)
+            var batchLen = 0
             val c = conn
             val ep = epTs
             while (streaming && c != null && ep != null) {
                 val n = c.bulkTransfer(ep, buf, buf.size, 400)
                 if (n > 0) {
+                    if (accLen + n > acc.size) accLen = 0
+                    System.arraycopy(buf, 0, acc, accLen, n)
+                    accLen += n
                     var pos = 0
-                    while (pos < n) {
-                        val chunk = min(1316, n - pos)
-                        sock.send(DatagramPacket(buf, pos, chunk, addr, udpPort))
-                        pos += chunk
+                    while (pos + TS_PACKET_SIZE <= accLen) {
+                        if (acc[pos].toInt() != 0x47) {
+                            pos++
+                            continue
+                        }
+                        val pkt = acc.copyOfRange(pos, pos + TS_PACKET_SIZE)
+                        rawPacketCallback?.invoke(pkt)
+
+                        System.arraycopy(pkt, 0, batch, batchLen, TS_PACKET_SIZE)
+                        batchLen += TS_PACKET_SIZE
+                        if (batchLen >= UDP_BATCH_BYTES) {
+                            try { sock.send(DatagramPacket(batch, batchLen, addr, udpPort)) } catch (_: Exception) {}
+                            batchLen = 0
+                        }
+                        pos += TS_PACKET_SIZE
                     }
+                    val rem = accLen - pos
+                    if (rem > 0 && pos > 0) System.arraycopy(acc, pos, acc, 0, rem)
+                    accLen = rem
                 }
             }
             sock.close()
         }.apply { isDaemon = true; start() }
     }
 
+    fun runTkgsUpdate(lnbLow: Int, lnbHigh: Int, diseqcPort: Int, onLog: (String) -> Unit): List<ScannedChannel> {
+        if (!connected || !demodReady) {
+            onLog("HATA: Kanky Link 4K USB cihazı bağlı değil.")
+            return emptyList()
+        }
+        val locs = mutableListOf<Triple<Int, String, Int>>()
+        val pids = mutableListOf<Int>()
+        try {
+            val conf = JSONObject(context.assets.open("tkgs_conf.json").bufferedReader().use { it.readText() })
+            val arr = conf.getJSONArray("locations")
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                locs.add(Triple(o.getInt("freq"), o.getString("pol").uppercase(), o.getInt("sr")))
+                pids.add(o.optInt("pid", 8181))
+            }
+        } catch (_: Exception) {
+            locs.add(Triple(12380, "V", 27500)); pids.add(8181)
+        }
+
+        if (!streaming) startUdpStream(12345)
+        for (i in locs.indices) {
+            val (freq, pol, sr) = locs[i]
+            val pid = pids[i]
+            onLog("[${i + 1}/${locs.size}] TKGS TP deneniyor: $freq MHz $pol SR=$sr (PID $pid)...")
+            val st = tuneTransponder(freq, pol, sr, lnbLow, lnbHigh, diseqcPort)
+            if (!st.locked) {
+                onLog("  -> Kilitlenemedi (Sinyal %${st.strengthPct}), sonraki TP...")
+                continue
+            }
+            onLog("  -> Kilitlendi! (Kalite %${st.qualityPct}) Tablo okunuyor...")
+            val reader = Tkgs0xA7Reader(pid)
+            val sdt = SdtReader(freq, pol, sr)
+            rawPacketCallback = { pkt ->
+                reader.feedPacket(pkt)
+                sdt.feedPacket(pkt)
+            }
+            val t0 = System.currentTimeMillis()
+            while (System.currentTimeMillis() - t0 < 5500L) {
+                if (reader.isComplete() && System.currentTimeMillis() - t0 > 1500L) break
+                Thread.sleep(150)
+            }
+            rawPacketCallback = null
+            val list = reader.finish()
+            if (list.isNotEmpty()) {
+                onLog("TKGS başarılı! ${list.size} TV kanalı alındı.")
+                return list
+            }
+            val fallback = sdt.finish()
+            if (fallback.isNotEmpty()) {
+                onLog("SDT yedek: ${fallback.size} kanal alındı.")
+                return fallback
+            }
+        }
+        onLog("TKGS tablosu alınamadı (anten/sinyal kontrol edin).")
+        return emptyList()
+    }
+
+    fun scanTurksatSample(lnbLow: Int, lnbHigh: Int, diseqcPort: Int, onLog: (String) -> Unit): List<ScannedChannel> {
+        if (!connected || !demodReady) {
+            onLog("HATA: USB cihazı bağlı değil.")
+            return emptyList()
+        }
+        if (!streaming) startUdpStream(12345)
+        val tps = mutableListOf<Triple<Int, String, Int>>()
+        try {
+            val satObj = JSONObject(context.assets.open("satellites.json").bufferedReader().use { it.readText() })
+            val keys = satObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k.contains("42.0") || k.contains("Turksat", true)) {
+                    val arr = satObj.getJSONArray(k)
+                    for (i in 0 until min(arr.length(), 25)) {
+                        val o = arr.getJSONObject(i)
+                        tps.add(Triple(o.getInt("freq"), o.getString("pol").uppercase(), o.getInt("sr")))
+                    }
+                    break
+                }
+            }
+        } catch (_: Exception) {}
+        if (tps.isEmpty()) {
+            tps.add(Triple(11958, "V", 27500))
+            tps.add(Triple(12053, "H", 27500))
+            tps.add(Triple(12380, "V", 27500))
+        }
+
+        val out = mutableListOf<ScannedChannel>()
+        val seen = HashSet<String>()
+        for (i in tps.indices) {
+            val (f, p, sr) = tps[i]
+            onLog("[${i + 1}/${tps.size}] Taranıyor: $f MHz $p SR=$sr...")
+            val st = tuneTransponder(f, p, sr, lnbLow, lnbHigh, diseqcPort)
+            if (!st.locked) continue
+            val sdt = SdtReader(f, p, sr)
+            rawPacketCallback = { pkt -> sdt.feedPacket(pkt) }
+            Thread.sleep(1600)
+            rawPacketCallback = null
+            val found = sdt.finish()
+            for (ch in found) {
+                val key = "${ch.freq}_${ch.sid}"
+                if (seen.add(key)) out.add(ch.copy(num = out.size + 1))
+            }
+            onLog("  -> ${found.size} kanal (Toplam: ${out.size})")
+        }
+        return out
+    }
+
     fun close() {
         streaming = false
         connected = false
         demodReady = false
+        rawPacketCallback = null
         try { conn?.close() } catch (_: Exception) {}
         conn = null
+    }
+
+    private class SdtReader(val freq: Int, val pol: String, val sr: Int) {
+        private val map = LinkedHashMap<Int, ScannedChannel>()
+        private val iso = Charset.forName("ISO-8859-9")
+        fun feedPacket(pkt: ByteArray) {
+            if (pkt.size != 188 || pkt[0].toInt() != 0x47) return
+            val pid = ((pkt[1].toInt() and 0x1F) shl 8) or (pkt[2].toInt() and 0xFF)
+            if (pid != 0x0011 || (pkt[1].toInt() and 0x40) == 0) return
+            val afc = (pkt[3].toInt() shr 4) and 3
+            var pos = 4
+            if (afc == 3) pos += 1 + (pkt[4].toInt() and 0xFF)
+            if (pos >= 187) return
+            val ptr = pkt[pos].toInt() and 0xFF
+            val s = pos + 1 + ptr
+            if (s + 12 >= 188 || (pkt[s].toInt() and 0xFF) != 0x42) return
+            val slen = 3 + (((pkt[s + 1].toInt() and 0x0F) shl 8) or (pkt[s + 2].toInt() and 0xFF))
+            val end = min(188, s + slen - 4)
+            var i = s + 11
+            while (i + 5 <= end) {
+                val sid = ((pkt[i].toInt() and 0xFF) shl 8) or (pkt[i + 1].toInt() and 0xFF)
+                val dlen = ((pkt[i + 3].toInt() and 0x0F) shl 8) or (pkt[i + 4].toInt() and 0xFF)
+                var j = i + 5
+                val dend = min(end, j + dlen)
+                while (j + 2 <= dend) {
+                    val tag = pkt[j].toInt() and 0xFF
+                    val tlen = pkt[j + 1].toInt() and 0xFF
+                    if (tag == 0x48 && j + 4 < dend) {
+                        val stype = pkt[j + 2].toInt() and 0xFF
+                        val plen = pkt[j + 3].toInt() and 0xFF
+                        val np = j + 4 + plen
+                        if (np < dend && stype != 0x02 && stype != 0x0C) {
+                            val nlen = pkt[np].toInt() and 0xFF
+                            if (nlen > 0 && np + 1 + nlen <= dend) {
+                                val raw = pkt.copyOfRange(np + 1, np + 1 + nlen)
+                                val name = decodeTr(raw, iso)
+                                if (name.isNotEmpty() && !map.containsKey(sid)) {
+                                    val t = when {
+                                        name.contains("4K", true) || name.contains("UHD", true) -> "4K"
+                                        stype == 0x19 || name.contains("HD", true) -> "FHD"
+                                        else -> "HD"
+                                    }
+                                    map[sid] = ScannedChannel(map.size + 1, name, freq, pol, sr, sid, t)
+                                }
+                            }
+                        }
+                    }
+                    j += 2 + tlen
+                }
+                i = dend
+            }
+        }
+        fun finish(): List<ScannedChannel> = map.values.toList()
+        private fun decodeTr(raw: ByteArray, iso: Charset): String {
+            val start = if (raw.isNotEmpty() && (raw[0].toInt() and 0xFF) < 0x20) 1 else 0
+            return String(raw, start, raw.size - start, iso).trim()
+        }
+    }
+
+    private class Tkgs0xA7Reader(private val targetPid: Int) {
+        private class Bucket(val ext: Int, var ver: Int) {
+            var lastSection = 0
+            var haveLast = false
+            var complete = false
+            val payload = arrayOfNulls<ByteArray>(32)
+        }
+        private val buckets = mutableListOf<Bucket>()
+        private val sec = ArrayList<Byte>(4096)
+        private var expected = 0
+        private val iso = Charset.forName("ISO-8859-9")
+
+        fun isComplete() = buckets.any { it.complete }
+
+        fun feedPacket(pkt: ByteArray) {
+            if (pkt.size != 188 || pkt[0].toInt() != 0x47) return
+            val pid = ((pkt[1].toInt() and 0x1F) shl 8) or (pkt[2].toInt() and 0xFF)
+            if (pid != targetPid) return
+            val afc = (pkt[3].toInt() shr 4) and 3
+            if (afc == 0 || afc == 2) return
+            var pos = 4
+            if (afc == 3) pos += 1 + (pkt[4].toInt() and 0xFF)
+            if (pos >= 188) return
+            feedPayload(pkt.copyOfRange(pos, 188), (pkt[1].toInt() and 0x40) != 0)
+        }
+
+        private fun completeSec() {
+            if (sec.isNotEmpty() && (sec[0].toInt() and 0xFF) == 0xA7 && sec.size >= expected) {
+                val arr = ByteArray(expected) { sec[it] }
+                fileSection(arr)
+            }
+        }
+
+        private fun feedPayload(pIn: ByteArray, starts: Boolean) {
+            var payload = pIn
+            if (starts) {
+                if (payload.isEmpty()) return
+                val ptr = payload[0].toInt() and 0xFF
+                if (sec.isNotEmpty() && ptr in 1 until payload.size) {
+                    val take = min(ptr, 4096 - sec.size)
+                    for (k in 1..take) sec.add(payload[k])
+                }
+                if (expected > 0 && sec.size == expected) completeSec()
+                sec.clear(); expected = 0
+                if (1 + ptr >= payload.size) return
+                payload = payload.copyOfRange(1 + ptr, payload.size)
+            }
+            var off = 0
+            while (off < payload.size) {
+                if (sec.isEmpty() && payload.size - off >= 3) {
+                    expected = 3 + (((payload[off + 1].toInt() and 0x0F) shl 8) or (payload[off + 2].toInt() and 0xFF))
+                    if (expected > 4096) { expected = 0; return }
+                }
+                val need = if (expected > 0) expected - sec.size else 3 - sec.size
+                val take = min(payload.size - off, maxOf(0, need))
+                if (take == 0) return
+                for (k in 0 until take) sec.add(payload[off + k])
+                off += take
+                if (sec.size >= 3 && expected == 0) {
+                    expected = 3 + (((sec[1].toInt() and 0x0F) shl 8) or (sec[2].toInt() and 0xFF))
+                    if (expected > 4096) { sec.clear(); expected = 0; return }
+                }
+                if (expected > 0 && sec.size >= expected) {
+                    completeSec(); sec.clear(); expected = 0
+                }
+            }
+        }
+
+        private fun fileSection(s: ByteArray) {
+            if (s.size < 12 || (s[1].toInt() and 0x80) == 0) return
+            val ext = ((s[3].toInt() and 0xFF) shl 8) or (s[4].toInt() and 0xFF)
+            val ver = (s[5].toInt() shr 1) and 0x1F
+            val cur = (s[5].toInt() and 1) != 0
+            val num = s[6].toInt() and 0xFF
+            val last = s[7].toInt() and 0xFF
+            if (!cur || last >= 32 || num > last) return
+            val body = s.copyOfRange(8, s.size - 4)
+            if (body.isEmpty()) return
+            var b = buckets.firstOrNull { it.ext == ext }
+            if (b == null) {
+                if (buckets.size >= 16) return
+                b = Bucket(ext, ver).also { buckets.add(it) }
+            }
+            if (b.complete) return
+            if (b.haveLast && b.ver != ver) {
+                b.payload.fill(null); b.ver = ver; b.haveLast = false
+            }
+            b.lastSection = last; b.haveLast = true
+            if (b.payload[num] == null) b.payload[num] = body
+            if ((0..last).all { b.payload[it] != null }) b.complete = true
+        }
+
+        fun finish(): List<ScannedChannel> {
+            var best = emptyList<ScannedChannel>()
+            for (b in buckets) {
+                if (!b.haveLast) continue
+                val parts = b.payload.filterNotNull()
+                if (parts.isEmpty()) continue
+                val total = parts.sumOf { it.size }
+                val blob = ByteArray(total)
+                var pos = 0
+                for (p in parts) { System.arraycopy(p, 0, blob, pos, p.size); pos += p.size }
+                val lcnMap = readPids(blob)
+                val svcs = readServices(blob, lcnMap)
+                if (svcs.size > best.size) best = svcs
+            }
+            return best.sortedWith(compareBy({ if (it.num > 0) it.num else 9999 }, { it.name }))
+                .mapIndexed { idx, c -> c.copy(num = if (c.num > 0) c.num else idx + 1) }
+        }
+
+        private fun readPids(blob: ByteArray): Map<Int, Int> {
+            val map = HashMap<Int, Int>()
+            var i = 0
+            while (map.size < 700 && i + 8 <= blob.size) {
+                if ((blob[i].toInt() and 0xFF) != 0x02 || (blob[i + 1].toInt() and 0xFF) != 0x80) { i++; continue }
+                val len = blob[i + 2].toInt() and 0xFF
+                val end = i + 3 + len
+                if (len < 8 || end > blob.size || (blob[i + 5].toInt() and 0xFF) != 0x01) { i++; continue }
+                val sid = ((blob[i + 3].toInt() and 0xFF) shl 8) or (blob[i + 4].toInt() and 0xFF)
+                var lcn = 0
+                if (i >= 2) {
+                    val num = ((blob[i - 2].toInt() and 0xFF) shl 8) or (blob[i - 1].toInt() and 0xFF)
+                    if (num in 1..2000) lcn = num
+                }
+                map[sid] = lcn
+                i = end
+            }
+            return map
+        }
+
+        private fun bcd(d: ByteArray, start: Int, cnt: Int): Int {
+            var v = 0
+            for (k in 0 until cnt) {
+                if (start + k >= d.size) return 0
+                val b = d[start + k].toInt() and 0xFF
+                val hi = b shr 4; val lo = b and 0x0F
+                if (hi > 9 || lo > 9) return 0
+                v = v * 100 + hi * 10 + lo
+            }
+            return v
+        }
+
+        private fun readServices(blob: ByteArray, lcnMap: Map<Int, Int>): List<ScannedChannel> {
+            val out = mutableListOf<ScannedChannel>()
+            val seen = HashSet<Int>()
+            var freq = 0; var sr = 0; var pol = "H"
+            var i = 0
+            while (out.size < 700 && i + 8 <= blob.size) {
+                if ((blob[i].toInt() and 0xFF) == 0x43 && (blob[i + 1].toInt() and 0xFF) == 0x0B && i + 13 <= blob.size) {
+                    val carrier = bcd(blob, i + 2, 4) / 100
+                    val rate = (bcd(blob, i + 9, 3) * 10 + ((blob[i + 12].toInt() and 0xFF) shr 4)) / 10
+                    if (carrier in 10000..13000 && rate in 1000..45000) {
+                        freq = carrier; sr = rate
+                        pol = if (((blob[i + 8].toInt() shr 5) and 1) != 0) "V" else "H"
+                        i += 13; continue
+                    }
+                }
+                if (i + 6 >= blob.size || (blob[i + 3].toInt() and 0xFF) != 0x80 || (blob[i + 5].toInt() and 0xFF) != 0x48) { i++; continue }
+                val outer = blob[i + 4].toInt() and 0xFF
+                val dlen = blob[i + 6].toInt() and 0xFF
+                val end = i + 5 + outer
+                if (end > blob.size || dlen < 3) { i++; continue }
+                val stype = blob[i + 7].toInt() and 0xFF
+                val provLen = blob[i + 8].toInt() and 0xFF
+                val np = i + 9 + provLen
+                if (np >= blob.size || 3 + provLen + (blob[np].toInt() and 0xFF) != dlen) { i++; continue }
+                val nlen = blob[np].toInt() and 0xFF
+                if (nlen == 0 || nlen >= 64 || np + 1 + nlen > blob.size) { i++; continue }
+                val sid = ((blob[i].toInt() and 0xFF) shl 8) or (blob[i + 1].toInt() and 0xFF)
+                if (stype != 0x0C && stype != 0x02 && freq > 0 && seen.add(sid)) {
+                    val raw = blob.copyOfRange(np + 1, np + 1 + nlen)
+                    val start = if (raw.isNotEmpty() && (raw[0].toInt() and 0xFF) < 0x20) 1 else 0
+                    val name = String(raw, start, raw.size - start, iso).trim()
+                    val tag = when {
+                        name.contains("4K", true) || name.contains("UHD", true) -> "4K"
+                        stype == 0x19 || name.contains("HD", true) -> "FHD"
+                        else -> "HD"
+                    }
+                    out.add(ScannedChannel(lcnMap[sid] ?: 0, name, freq, pol, sr, sid, tag))
+                }
+                i = end
+            }
+            return out
+        }
     }
 }
