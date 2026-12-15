@@ -122,7 +122,7 @@
                 android:layout_height="32dp"
                 android:text="✕"
                 android:textColor="#0F172A"
-                android:background="@drawable/btn_glass_selector"
+                android:background="@android:color/transparent"
             android:focusable="true"
             android:clickable="true" />
         </LinearLayout>
@@ -149,7 +149,7 @@
                 android:text="▲ Taşı"
                 android:textSize="11sp"
                 android:textColor="#0F172A"
-                android:background="@drawable/btn_glass_selector"
+                android:background="@android:color/transparent"
             android:focusable="true"
             android:clickable="true" />
 
@@ -162,7 +162,7 @@
                 android:text="▼ Taşı"
                 android:textSize="11sp"
                 android:textColor="#0F172A"
-                android:background="@drawable/btn_glass_selector"
+                android:background="@android:color/transparent"
             android:focusable="true"
             android:clickable="true" />
 
@@ -175,7 +175,7 @@
                 android:text="⚙ Menü"
                 android:textSize="11sp"
                 android:textColor="#0F172A"
-                android:background="@drawable/btn_glass_selector"
+                android:background="@android:color/transparent"
             android:focusable="true"
             android:clickable="true" />
         </LinearLayout>
@@ -213,7 +213,7 @@
             android:text="◀ CH-"
             android:textColor="#0F172A"
             android:textSize="12sp"
-            android:background="@drawable/btn_glass_selector"
+            android:background="@android:color/transparent"
             android:focusable="true"
             android:clickable="true" />
 
@@ -225,7 +225,7 @@
             android:text="CH+ ▶"
             android:textColor="#0F172A"
             android:textSize="12sp"
-            android:background="@drawable/btn_glass_selector"
+            android:background="@android:color/transparent"
             android:focusable="true"
             android:clickable="true" />
 
@@ -237,7 +237,7 @@
             android:text="☰ Kanallar"
             android:textColor="#0F172A"
             android:textSize="12sp"
-            android:background="@drawable/btn_glass_selector"
+            android:background="@android:color/transparent"
             android:focusable="true"
             android:clickable="true" />
 
@@ -249,7 +249,7 @@
             android:text="ℹ Bilgi"
             android:textColor="#0F172A"
             android:textSize="12sp"
-            android:background="@drawable/btn_glass_selector"
+            android:background="@android:color/transparent"
             android:focusable="true"
             android:clickable="true" />
 
@@ -261,7 +261,7 @@
             android:text="⚙ Menü"
             android:textColor="#0F172A"
             android:textSize="12sp"
-            android:background="@drawable/btn_glass_selector"
+            android:background="@android:color/transparent"
             android:focusable="true"
             android:clickable="true" />
     </LinearLayout>
