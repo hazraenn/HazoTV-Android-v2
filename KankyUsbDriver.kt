@@ -9,9 +9,11 @@ import android.hardware.usb.UsbRequest
 import android.os.Build
 import android.os.Process
 import org.json.JSONObject
-import java.net.DatagramPacket
-import java.net.DatagramSocket
+import java.io.BufferedOutputStream
+import java.io.OutputStream
 import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.Charset
@@ -41,7 +43,7 @@ class KankyUsbDriver(private val context: Context) {
         const val AVL_REG_SNR_RAW = 0x000412
 
         const val TS_PACKET_SIZE = 188
-        const val UDP_BATCH_BYTES = TS_PACKET_SIZE * 7
+        const val HTTP_PORT = 12346
     }
 
     data class SignalStatus(val locked: Boolean, val strengthPct: Int, val qualityPct: Int)
@@ -70,11 +72,37 @@ class KankyUsbDriver(private val context: Context) {
     var lastError: String = ""
     private var streamThread: Thread? = null
     private var sendThread: Thread? = null
+    private var httpThread: Thread? = null
+    private var serverSocket: ServerSocket? = null
+    @Volatile private var clientSocket: Socket? = null
+    @Volatile private var clientOut: OutputStream? = null
+    private val outLock = Any()
+
     private var lastFreq = 0
     private var lastPol = ""
     private var lastSr = 0
 
+    // SPTS Program Filter state
+    @Volatile private var targetSid = 0
+    @Volatile private var targetSetAtMs = 0L
+    @Volatile private var targetPmtPid = -1
+    @Volatile private var allowedPids = HashSet<Int>()
+    @Volatile private var synthPatPkt: ByteArray? = null
+    private var patCc = 0
+    private val filterLock = Any()
+
     @Volatile var rawPacketCallback: ((ByteArray) -> Unit)? = null
+
+    fun setTargetSid(sid: Int) {
+        synchronized(filterLock) {
+            targetSid = sid
+            targetSetAtMs = System.currentTimeMillis()
+            targetPmtPid = -1
+            allowedPids = HashSet()
+            synthPatPkt = null
+            patCc = 0
+        }
+    }
 
     fun findDevice(usbManager: UsbManager): UsbDevice? {
         return usbManager.deviceList.values.firstOrNull { it.vendorId == VID && it.productId == PID }
@@ -85,6 +113,7 @@ class KankyUsbDriver(private val context: Context) {
         val sb = StringBuilder()
         sb.append("Bağlı: $connected | Demod: $demodReady\n")
         sb.append("Durum: ${lastError.ifEmpty { "Bekleniyor" }}\n")
+        sb.append("Aktif SID=$targetSid | PMT=0x${if (targetPmtPid > 0) targetPmtPid.toString(16) else "0"} | PID=${allowedPids.size}\n")
         sb.append("USB Cihaz Sayısı: ${list.size}\n")
         if (list.isEmpty()) {
             sb.append("Hiç USB OTG cihazı algılanmadı.\n")
@@ -94,13 +123,6 @@ class KankyUsbDriver(private val context: Context) {
             for (d in list) {
                 val hasPerm = usbManager.hasPermission(d)
                 sb.append("• VID=0x${d.vendorId.toString(16).uppercase()} PID=0x${d.productId.toString(16).uppercase()} | İzin=$hasPerm | If=${d.interfaceCount}\n")
-                for (i in 0 until d.interfaceCount) {
-                    val intf = d.getInterface(i)
-                    val eps = (0 until intf.endpointCount).joinToString(",") {
-                        "0x${intf.getEndpoint(it).address.toString(16)}"
-                    }
-                    sb.append("   If#$i(alt=${intf.alternateSetting}): [$eps]\n")
-                }
             }
         }
         return sb.toString().trim()
@@ -430,20 +452,49 @@ class KankyUsbDriver(private val context: Context) {
         }
     }
 
-    fun startUdpStream(udpPort: Int = 12345) {
+    fun startStreamServer() {
         if (streaming || !connected) return
         streaming = true
-        val queue = ArrayBlockingQueue<ByteArray>(128)
+        val queue = ArrayBlockingQueue<ByteArray>(256)
 
-        // Producer thread: high-priority zero-gap async USB Request pipeline (4 x 16KB buffers)
+        // 1. Local HTTP MPEG-TS Server (zero packet loss over TCP loopback for ExoPlayer)
+        httpThread = Thread {
+            try {
+                val ss = ServerSocket(HTTP_PORT, 4, InetAddress.getByName("127.0.0.1"))
+                ss.reuseAddress = true
+                serverSocket = ss
+                while (streaming) {
+                    val sock = try { ss.accept() } catch (_: Exception) { break }
+                    sock.tcpNoDelay = true
+                    sock.sendBufferSize = 512 * 1024
+                    try {
+                        val ins = sock.getInputStream()
+                        val hdrBuf = ByteArray(1024)
+                        ins.read(hdrBuf) // consume HTTP GET
+                        val out = BufferedOutputStream(sock.getOutputStream(), 32768)
+                        out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n".toByteArray())
+                        out.flush()
+                        synchronized(outLock) {
+                            try { clientOut?.close() } catch (_: Exception) {}
+                            try { clientSocket?.close() } catch (_: Exception) {}
+                            clientSocket = sock
+                            clientOut = out
+                        }
+                    } catch (_: Exception) {
+                        try { sock.close() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {}
+        }.apply { isDaemon = true; start() }
+
+        // 2. USB Producer Thread: 4 x 32KB async UsbRequest pipeline
         streamThread = Thread {
             try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) } catch (_: Exception) {}
-            val c = conn
-            val ep = epTs
-            if (c == null || ep == null) return@Thread
+            val c = conn ?: return@Thread
+            val ep = epTs ?: return@Thread
 
             val reqCount = 4
-            val bufSize = 16384
+            val bufSize = 32768
             val reqs = Array(reqCount) { UsbRequest().apply { initialize(c, ep) } }
             val bufs = Array(reqCount) { ByteBuffer.allocateDirect(bufSize) }
             var useAsync = true
@@ -483,27 +534,21 @@ class KankyUsbDriver(private val context: Context) {
                     try { r.close() } catch (_: Exception) {}
                 }
             } else {
-                // Fallback: fast 32KB bulkTransfer
-                val raw = ByteArray(32768)
+                val raw = ByteArray(65536)
                 while (streaming) {
                     val n = c.bulkTransfer(ep, raw, raw.size, 300)
-                    if (n > 0) {
-                        queue.offer(raw.copyOf(n))
-                    }
+                    if (n > 0) queue.offer(raw.copyOf(n))
                 }
             }
         }.apply { isDaemon = true; start() }
 
-        // Consumer thread: sync 0x47, zero-GC UDP 7x188B (1316 B) batching
+        // 3. TS Demux & SPTS Filter Consumer Thread
         sendThread = Thread {
             try { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) } catch (_: Exception) {}
-            val sock = DatagramSocket()
-            try { sock.sendBufferSize = 1024 * 1024 } catch (_: Exception) {}
-            val addr = InetAddress.getByName("127.0.0.1")
-            val acc = ByteArray(131072)
+            val acc = ByteArray(262144)
             var accLen = 0
-            val batch = ByteArray(UDP_BATCH_BYTES)
-            var batchLen = 0
+            val outBatch = ByteArray(TS_PACKET_SIZE * 24)
+            var outLen = 0
             var pktBuf: ByteArray? = null
 
             while (streaming) {
@@ -524,20 +569,160 @@ class KankyUsbDriver(private val context: Context) {
                         System.arraycopy(acc, pos, p, 0, TS_PACKET_SIZE)
                         cb(p)
                     }
-                    System.arraycopy(acc, pos, batch, batchLen, TS_PACKET_SIZE)
-                    batchLen += TS_PACKET_SIZE
-                    if (batchLen >= UDP_BATCH_BYTES) {
-                        try { sock.send(DatagramPacket(batch, batchLen, addr, udpPort)) } catch (_: Exception) {}
-                        batchLen = 0
+
+                    val pid = ((acc[pos + 1].toInt() and 0x1F) << 8) or (acc[pos + 2].toInt() and 0xFF)
+                    val pktToSend = filterPacket(acc, pos, pid)
+                    if (pktToSend != null) {
+                        System.arraycopy(pktToSend, 0, outBatch, outLen, TS_PACKET_SIZE)
+                        outLen += TS_PACKET_SIZE
+                        if (outLen >= outBatch.size) {
+                            flushToHttp(outBatch, outLen)
+                            outLen = 0
+                        }
                     }
                     pos += TS_PACKET_SIZE
+                }
+                if (outLen > 0) {
+                    flushToHttp(outBatch, outLen)
+                    outLen = 0
                 }
                 val rem = accLen - pos
                 if (rem > 0 && pos > 0) System.arraycopy(acc, pos, acc, 0, rem)
                 accLen = rem
             }
-            sock.close()
         }.apply { isDaemon = true; start() }
+    }
+
+    private fun flushToHttp(data: ByteArray, len: Int) {
+        synchronized(outLock) {
+            val out = clientOut ?: return
+            try {
+                out.write(data, 0, len)
+                out.flush()
+            } catch (_: Exception) {
+                try { clientOut?.close() } catch (_: Exception) {}
+                try { clientSocket?.close() } catch (_: Exception) {}
+                clientOut = null
+                clientSocket = null
+            }
+        }
+    }
+
+    private fun filterPacket(acc: ByteArray, pos: Int, pid: Int): ByteArray? {
+        synchronized(filterLock) {
+            val sid = targetSid
+            if (sid <= 0) {
+                val copy = ByteArray(TS_PACKET_SIZE)
+                System.arraycopy(acc, pos, copy, 0, TS_PACKET_SIZE)
+                return copy
+            }
+            if (pid == 0x0000) {
+                if ((acc[pos + 1].toInt() and 0x40) != 0) {
+                    parsePatAndSynth(acc, pos, sid)
+                }
+                val sp = synthPatPkt ?: return null
+                patCc = (patCc + 1) and 0x0F
+                sp[3] = (0x10 or patCc).toByte()
+                return sp
+            }
+            if (pid == targetPmtPid) {
+                if ((acc[pos + 1].toInt() and 0x40) != 0) {
+                    parsePmt(acc, pos)
+                }
+                val copy = ByteArray(TS_PACKET_SIZE)
+                System.arraycopy(acc, pos, copy, 0, TS_PACKET_SIZE)
+                return copy
+            }
+            if (allowedPids.contains(pid)) {
+                val copy = ByteArray(TS_PACKET_SIZE)
+                System.arraycopy(acc, pos, copy, 0, TS_PACKET_SIZE)
+                return copy
+            }
+            return null
+        }
+    }
+
+    private fun parsePatAndSynth(acc: ByteArray, pos: Int, wantedSid: Int) {
+        val afc = (acc[pos + 3].toInt() shr 4) and 3
+        var p = pos + 4
+        if (afc == 3) p += 1 + (acc[pos + 4].toInt() and 0xFF)
+        if (p >= pos + TS_PACKET_SIZE - 1) return
+        val ptr = acc[p].toInt() and 0xFF
+        val s = p + 1 + ptr
+        if (s + 8 >= pos + TS_PACKET_SIZE || (acc[s].toInt() and 0xFF) != 0x00) return
+        val slen = 3 + (((acc[s + 1].toInt() and 0x0F) shl 8) or (acc[s + 2].toInt() and 0xFF))
+        val end = min(pos + TS_PACKET_SIZE, s + slen - 4)
+        var i = s + 8
+        var firstSid = 0
+        var firstPmt = -1
+        var matchedPmt = -1
+        while (i + 4 <= end) {
+            val prog = ((acc[i].toInt() and 0xFF) shl 8) or (acc[i + 1].toInt() and 0xFF)
+            val pmt = ((acc[i + 2].toInt() and 0x1F) shl 8) or (acc[i + 3].toInt() and 0xFF)
+            if (prog > 0) {
+                if (firstPmt < 0) { firstSid = prog; firstPmt = pmt }
+                if (prog == wantedSid) { matchedPmt = pmt; break }
+            }
+            i += 4
+        }
+        val finalSid = if (matchedPmt > 0) wantedSid else if (System.currentTimeMillis() - targetSetAtMs > 2500L && firstPmt > 0) firstSid else return
+        val finalPmt = if (matchedPmt > 0) matchedPmt else firstPmt
+        if (targetPmtPid != finalPmt || synthPatPkt == null) {
+            targetPmtPid = finalPmt
+            synthPatPkt = buildSinglePat(finalSid, finalPmt)
+        }
+    }
+
+    private fun parsePmt(acc: ByteArray, pos: Int) {
+        val afc = (acc[pos + 3].toInt() shr 4) and 3
+        var p = pos + 4
+        if (afc == 3) p += 1 + (acc[pos + 4].toInt() and 0xFF)
+        if (p >= pos + TS_PACKET_SIZE - 1) return
+        val ptr = acc[p].toInt() and 0xFF
+        val s = p + 1 + ptr
+        if (s + 12 >= pos + TS_PACKET_SIZE || (acc[s].toInt() and 0xFF) != 0x02) return
+        val slen = 3 + (((acc[s + 1].toInt() and 0x0F) shl 8) or (acc[s + 2].toInt() and 0xFF))
+        val end = min(pos + TS_PACKET_SIZE, s + slen - 4)
+        val pcrPid = ((acc[s + 8].toInt() and 0x1F) shl 8) or (acc[s + 9].toInt() and 0xFF)
+        val progInfoLen = ((acc[s + 10].toInt() and 0x0F) shl 8) or (acc[s + 11].toInt() and 0xFF)
+        val nextSet = HashSet<Int>()
+        if (pcrPid in 1..0x1FFE) nextSet.add(pcrPid)
+        var i = s + 12 + progInfoLen
+        while (i + 5 <= end) {
+            val esPid = ((acc[i + 1].toInt() and 0x1F) shl 8) or (acc[i + 2].toInt() and 0xFF)
+            val esInfoLen = ((acc[i + 3].toInt() and 0x0F) shl 8) or (acc[i + 4].toInt() and 0xFF)
+            if (esPid in 1..0x1FFE) nextSet.add(esPid)
+            i += 5 + esInfoLen
+        }
+        if (nextSet.isNotEmpty()) allowedPids = nextSet
+    }
+
+    private fun buildSinglePat(sid: Int, pmtPid: Int): ByteArray {
+        val pkt = ByteArray(TS_PACKET_SIZE) { 0xFF.toByte() }
+        pkt[0] = 0x47; pkt[1] = 0x40; pkt[2] = 0x00; pkt[3] = 0x10; pkt[4] = 0x00
+        val sec = ByteArray(16)
+        sec[0] = 0x00; sec[1] = 0xB0.toByte(); sec[2] = 13
+        sec[3] = 0x00; sec[4] = 0x01; sec[5] = 0xC1.toByte(); sec[6] = 0x00; sec[7] = 0x00
+        sec[8] = ((sid shr 8) and 0xFF).toByte(); sec[9] = (sid and 0xFF).toByte()
+        sec[10] = (0xE0 or ((pmtPid shr 8) and 0x1F)).toByte(); sec[11] = (pmtPid and 0xFF).toByte()
+        val crc = mpegCrc32(sec, 0, 12)
+        sec[12] = ((crc shr 24) and 0xFF).toByte()
+        sec[13] = ((crc shr 16) and 0xFF).toByte()
+        sec[14] = ((crc shr 8) and 0xFF).toByte()
+        sec[15] = (crc and 0xFF).toByte()
+        System.arraycopy(sec, 0, pkt, 5, 16)
+        return pkt
+    }
+
+    private fun mpegCrc32(data: ByteArray, off: Int, len: Int): Int {
+        var crc = 0xFFFFFFFF.toInt()
+        for (i in off until off + len) {
+            crc = crc xor ((data[i].toInt() and 0xFF) shl 24)
+            repeat(8) {
+                crc = if ((crc and 0x80000000.toInt()) != 0) (crc shl 1) xor 0x04C11DB7 else (crc shl 1)
+            }
+        }
+        return crc
     }
 
     fun runTkgsUpdate(lnbLow: Int, lnbHigh: Int, diseqcPort: Int, onLog: (String) -> Unit): List<ScannedChannel> {
@@ -559,7 +744,7 @@ class KankyUsbDriver(private val context: Context) {
             locs.add(Triple(12380, "V", 27500)); pids.add(8181)
         }
 
-        if (!streaming) startUdpStream(12345)
+        if (!streaming) startStreamServer()
         for (i in locs.indices) {
             val (freq, pol, sr) = locs[i]
             val pid = pids[i]
@@ -602,7 +787,7 @@ class KankyUsbDriver(private val context: Context) {
             onLog("HATA: USB cihazı bağlı değil.")
             return emptyList()
         }
-        if (!streaming) startUdpStream(12345)
+        if (!streaming) startStreamServer()
         val tps = mutableListOf<Triple<Int, String, Int>>()
         try {
             val satObj = JSONObject(context.assets.open("satellites.json").bufferedReader().use { it.readText() })
@@ -651,6 +836,12 @@ class KankyUsbDriver(private val context: Context) {
         connected = false
         demodReady = false
         rawPacketCallback = null
+        synchronized(outLock) {
+            try { clientOut?.close() } catch (_: Exception) {}
+            try { clientSocket?.close() } catch (_: Exception) {}
+            clientOut = null; clientSocket = null
+        }
+        try { serverSocket?.close() } catch (_: Exception) {}
         try { conn?.close() } catch (_: Exception) {}
         conn = null
     }

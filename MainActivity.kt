@@ -164,7 +164,7 @@ class MainActivity : AppCompatActivity() {
 
         val pv = findViewById<PlayerView>(R.id.playerView)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1500, 6000, 500, 1000)
+            .setBufferDurationsMs(1200, 5000, 400, 800)
             .build()
         player = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
@@ -275,7 +275,7 @@ class MainActivity : AppCompatActivity() {
                 if (ok) {
                     tvUsbStatus.text = "● Bağlandı (Kanky 4K)"
                     tvUsbStatus.setTextColor(Color.parseColor("#059669"))
-                    driver.startUdpStream(12345)
+                    driver.startStreamServer()
                     tuneChannel(currentIdx)
                 } else {
                     tvUsbStatus.text = "● Hata: ${driver.lastError}"
@@ -556,6 +556,7 @@ class MainActivity : AppCompatActivity() {
 
         if (driver.connected) {
             Thread {
+                driver.setTargetSid(ch.sid)
                 val st = driver.tuneTransponder(ch.freq, ch.pol, ch.sr, lnbLow, lnbHigh, diseqcPort)
                 uiHandler.post {
                     tvStrengthLbl.text = "Sinyal %${st.strengthPct}"
@@ -563,7 +564,7 @@ class MainActivity : AppCompatActivity() {
                     pbStrength.progress = st.strengthPct
                     pbQuality.progress = st.qualityPct
                     player?.apply {
-                        setMediaItem(MediaItem.fromUri("udp://@127.0.0.1:12345"))
+                        setMediaItem(MediaItem.fromUri("http://127.0.0.1:12346/live.ts?sid=${ch.sid}&t=${System.currentTimeMillis()}"))
                         prepare()
                         playWhenReady = true
                     }
