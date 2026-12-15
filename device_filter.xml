@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Next Kanky Link 4K (VID_23E2 = 9186, PID_5270 = 21104) -->
+    <usb-device vendor-id="9186" product-id="21104" />
+</resources>

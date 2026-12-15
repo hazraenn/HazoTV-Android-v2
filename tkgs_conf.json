@@ -1,0 +1,13 @@
+{
+  "default_mode": "HD",
+  "prefer_category": "HD",
+  "locations": [
+    {"degree": 420, "freq": 12380, "pol": "V", "sr": 27500, "pid": 8181},
+    {"degree": 420, "freq": 12423, "pol": "H", "sr": 30000, "pid": 8181},
+    {"degree": 420, "freq": 12423, "pol": "V", "sr": 27500, "pid": 8181},
+    {"degree": 420, "freq": 11225, "pol": "V", "sr": 30000, "pid": 8181},
+    {"degree": 420, "freq": 11996, "pol": "V", "sr": 27500, "pid": 8181},
+    {"degree": 420, "freq": 12111, "pol": "V", "sr": 27500, "pid": 8181},
+    {"degree": 420, "freq": 12458, "pol": "H", "sr": 27500, "pid": 8181}
+  ]
+}
