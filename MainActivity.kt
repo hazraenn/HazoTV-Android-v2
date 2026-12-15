@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
@@ -78,12 +80,13 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == ACTION_USB_PERM) {
                 val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                val dev: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
+                @Suppress("DEPRECATION")
+                val rawDev: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
                     intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
                 } else {
-                    @Suppress("DEPRECATION")
                     intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-                } ?: driver.findDevice(usbManager)
+                }
+                val dev: UsbDevice? = rawDev ?: driver.findDevice(usbManager)
                 if (granted && dev != null) {
                     connectUsb(dev)
                 } else if (!granted) {
@@ -109,6 +112,17 @@ class MainActivity : AppCompatActivity() {
 
         loadMemory()
 
+        for (bid in intArrayOf(
+            R.id.btnCloseList, R.id.btnListUp, R.id.btnListDown, R.id.btnListMenu,
+            R.id.btnDockPrev, R.id.btnDockNext, R.id.btnDockList, R.id.btnDockInfo, R.id.btnDockMenu
+        )) {
+            findViewById<Button>(bid).apply {
+                background = makeGlassSelector()
+                setOnFocusChangeListener { _, hasFocus ->
+                    setTextColor(if (hasFocus) Color.WHITE else Color.parseColor("#0F172A"))
+                }
+            }
+        }
         findViewById<Button>(R.id.btnCloseList).setOnClickListener { closeChList() }
         findViewById<Button>(R.id.btnListUp).setOnClickListener { moveSelectedChannel(-1) }
         findViewById<Button>(R.id.btnListDown).setOnClickListener { moveSelectedChannel(1) }
@@ -166,6 +180,22 @@ class MainActivity : AppCompatActivity() {
         tryConnectUsb()
         showBannerBriefly()
         showDockBriefly()
+    }
+
+    private fun makeGlassSelector(): StateListDrawable {
+        fun pill(fillHex: String, strokeHex: String, strokePx: Int): GradientDrawable {
+            return GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 28f
+                setColor(Color.parseColor(fillHex))
+                setStroke(strokePx, Color.parseColor(strokeHex))
+            }
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pill("#CC0F172A", "#FFFFFFFF", 3))
+            addState(intArrayOf(android.R.attr.state_focused), pill("#BB1E293B", "#FFFFFFFF", 4))
+            addState(intArrayOf(), pill("#40FFFFFF", "#80FFFFFF", 2))
+        }
     }
 
     private fun tryConnectUsb() {
@@ -393,7 +423,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(24, 20, 24, 20)
                 textSize = 14f
                 setTextColor(Color.parseColor("#0F172A"))
-                setBackgroundResource(R.drawable.btn_glass_selector)
+                background = makeGlassSelector()
                 isFocusable = true
                 isClickable = true
                 setOnFocusChangeListener { _, hasFocus ->
