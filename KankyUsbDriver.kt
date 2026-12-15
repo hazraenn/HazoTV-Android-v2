@@ -27,6 +27,16 @@ class KankyUsbDriver(private val context: Context) {
         const val I2C_BUS = 3
         const val AVL_ADDR = 0x28
         const val RDA_ADDR = 0x18
+
+        // Verified AVL62X1 24-bit Register Map (exact match to Windows driver)
+        const val AVL_REG_REPEATER = 0x11801C
+        const val AVL_REG_HOST_CMD = 0x000200
+        const val AVL_REG_SR_HZ = 0x000804
+        const val AVL_REG_FEC_LOCK = 0x000408
+        const val AVL_REG_DEMOD_LOCK = 0x00040A
+        const val AVL_REG_SYNC_LOCK = 0x00040B
+        const val AVL_REG_SNR_RAW = 0x000412
+
         const val TS_PACKET_SIZE = 188
         const val UDP_BATCH_BYTES = TS_PACKET_SIZE * 7
     }
@@ -72,7 +82,7 @@ class KankyUsbDriver(private val context: Context) {
         if (list.isEmpty()) {
             sb.append("Hiç USB OTG cihazı algılanmadı.\n")
             sb.append("• Telefon Ayarlarından 'OTG Bağlantısı'nı açın.\n")
-            sb.append("• Bazı telefonlar pasif OTG adaptörüne güç vermez; harici beslemeli (Y-kablo/OTG hub) gerekebilir.")
+            sb.append("• Harici beslemeli (Y-kablo/OTG hub) gerekebilir.")
         } else {
             for (d in list) {
                 val hasPerm = usbManager.hasPermission(d)
@@ -125,7 +135,7 @@ class KankyUsbDriver(private val context: Context) {
                     }
                 }
                 if (epTx == null || epRx == null || epTs == null) {
-                    lastError = "Endpoint eksik (claimed=$claimed, TX=${epTx != null}, RX=${epRx != null}, TS=${epTs != null})"
+                    lastError = "Endpoint eksik (claimed=$claimed)"
                     c.close()
                     return false
                 }
@@ -152,33 +162,42 @@ class KankyUsbDriver(private val context: Context) {
         return s.inv() and 0xFFFF
     }
 
-    private fun it930xCmd(cmd: Int, payload: ByteArray, timeoutMs: Int = 1800): ByteArray {
+    private fun it930xCmd(cmd: Int, payload: ByteArray, timeoutMs: Int = 2000): ByteArray {
         val c = conn ?: throw IllegalStateException("USB kapalı")
         val tx = epTx ?: throw IllegalStateException("EP_TX yok")
         val rx = epRx ?: throw IllegalStateException("EP_RX yok")
         synchronized(cmdLock) {
-            seq = (seq + 1) and 0xFF
-            val body = ByteArray(3 + payload.size)
-            body[0] = 0x00
-            body[1] = cmd.toByte()
-            body[2] = seq.toByte()
-            System.arraycopy(payload, 0, body, 3, payload.size)
+            var lastEx: Exception? = null
+            for (attempt in 0 until 2) {
+                try {
+                    seq = (seq + 1) and 0xFF
+                    val body = ByteArray(3 + payload.size)
+                    body[0] = 0x00
+                    body[1] = cmd.toByte()
+                    body[2] = seq.toByte()
+                    System.arraycopy(payload, 0, body, 3, payload.size)
 
-            val csum = it9300Checksum(body)
-            val frame = ByteArray(1 + body.size + 2)
-            frame[0] = (body.size + 2).toByte()
-            System.arraycopy(body, 0, frame, 1, body.size)
-            frame[frame.size - 2] = ((csum shr 8) and 0xFF).toByte()
-            frame[frame.size - 1] = (csum and 0xFF).toByte()
+                    val csum = it9300Checksum(body)
+                    val frame = ByteArray(1 + body.size + 2)
+                    frame[0] = (body.size + 2).toByte()
+                    System.arraycopy(body, 0, frame, 1, body.size)
+                    frame[frame.size - 2] = ((csum shr 8) and 0xFF).toByte()
+                    frame[frame.size - 1] = (csum and 0xFF).toByte()
 
-            val wr = c.bulkTransfer(tx, frame, frame.size, timeoutMs)
-            if (wr < 0) throw IllegalStateException("bulk write hata ($wr) cmd=0x${cmd.toString(16)}")
+                    val wr = c.bulkTransfer(tx, frame, frame.size, timeoutMs)
+                    if (wr < 0) throw IllegalStateException("bulk write hata ($wr) cmd=0x${cmd.toString(16)}")
 
-            val buf = ByteArray(512)
-            val rd = c.bulkTransfer(rx, buf, buf.size, timeoutMs)
-            if (rd < 5) throw IllegalStateException("kısa yanıt ($rd bayt) cmd=0x${cmd.toString(16)}")
-            if (buf[2].toInt() != 0) throw IllegalStateException("IT9300 durum=0x${buf[2].toInt() and 0xFF}")
-            return buf.copyOfRange(3, rd - 2)
+                    val buf = ByteArray(512)
+                    val rd = c.bulkTransfer(rx, buf, buf.size, timeoutMs)
+                    if (rd < 5) throw IllegalStateException("kısa yanıt ($rd bayt) cmd=0x${cmd.toString(16)}")
+                    if (buf[2].toInt() != 0) throw IllegalStateException("IT9300 durum=0x${buf[2].toInt() and 0xFF}")
+                    return buf.copyOfRange(3, rd - 2)
+                } catch (e: Exception) {
+                    lastEx = e
+                    Thread.sleep(15)
+                }
+            }
+            throw lastEx ?: IllegalStateException("USB komut hatası")
         }
     }
 
@@ -208,7 +227,8 @@ class KankyUsbDriver(private val context: Context) {
             val jsonStr = context.assets.open("kanky_cold_init.json").bufferedReader().use { it.readText() }
             val root = JSONObject(jsonStr)
 
-            val fwInfo = try { it930xCmd(0x09, byteArrayOf(0x01)) } catch (_: Exception) { ByteArray(0) }
+            // 1. Check IT9300 firmware (CMD_QUERYINFO = 0x22)
+            val fwInfo = try { it930xCmd(0x22, byteArrayOf(0x01)) } catch (_: Exception) { ByteArray(0) }
             val needsFw = fwInfo.size < 4 || fwInfo.all { it.toInt() == 0 }
             if (needsFw) {
                 val fw = root.getJSONArray("it9300_fw_chunks")
@@ -216,15 +236,17 @@ class KankyUsbDriver(private val context: Context) {
                     it930xCmd(0x29, hexToBytes(fw.getString(i)), 2500)
                 }
                 it930xCmd(0x23, byteArrayOf(), 2500)
-                Thread.sleep(60)
+                Thread.sleep(50)
             }
 
+            // 2. IT9300 EP4 / TS Port 0 & GPIO reset registers
             val regs = root.getJSONArray("it9300_reg_writes")
             for (i in 0 until regs.length()) {
                 it930xCmd(0x01, hexToBytes(regs.getString(i)))
             }
             Thread.sleep(50)
 
+            // 3. AVL62X1 + RDA5815M init
             val i2c = root.getJSONArray("avl_rda_i2c_writes")
             for (i in 0 until i2c.length()) {
                 val arr = i2c.getJSONArray(i)
@@ -273,37 +295,64 @@ class KankyUsbDriver(private val context: Context) {
         return i2cRead(AVL_ADDR, len)
     }
 
-    private fun waitAvlReady(timeoutMs: Long = 1000L) {
+    private fun waitAvlReady(timeoutMs: Long = 800L) {
         val t0 = System.currentTimeMillis()
         while (System.currentTimeMillis() - t0 < timeoutMs) {
-            val r = avlReadBytes(0x000200, 2)
+            val r = avlReadBytes(AVL_REG_HOST_CMD, 2)
             if (r.size >= 2 && r[0].toInt() == 0 && r[1].toInt() == 0) return
-            Thread.sleep(10)
+            Thread.sleep(20)
         }
     }
 
-    private fun tuneRda5815m(ifMhz: Int, srKsps: Int) {
-        avlWriteU32(0x11801C, 0x00000107)
-        i2cWrite(RDA_ADDR, byteArrayOf(0x05, 0x00))
-        i2cWrite(RDA_ADDR, byteArrayOf(0x05, 0x70))
+    private fun tuneRda5815m(ifFreqMhz: Int, srKsps: Int) {
+        // 1. Open AVL62X1 I2C Repeater (0x11801C = 0x07)
+        repeat(3) { avlWriteU32(AVL_REG_REPEATER, 0x00000007) }
 
+        // 2. RDA5815M 32-bit PLL formula: if_mhz * 0x12F68
+        val ifMhz = ifFreqMhz.coerceIn(250, 2300)
         val fw = ifMhz.toLong() * 0x12F68L
-        val r0b = if (srKsps <= 3999) 0x44 else (0x40 or min(0x28, srKsps / 1000))
-        i2cWrite(RDA_ADDR, byteArrayOf(0x07, ((fw shr 24) and 0xFF).toByte(), ((fw shr 16) and 0xFF).toByte(), ((fw shr 8) and 0xFF).toByte(), (fw and 0xFF).toByte(), r0b.toByte()))
-        i2cWrite(RDA_ADDR, byteArrayOf(0x05, 0x70, 0x05))
-        Thread.sleep(15)
-        avlWriteU32(0x11801C, 0x00000100)
+        val bw = if (srKsps <= 3999) 0x44 else (0x40 or min(0x28, srKsps / 1000))
+
+        i2cWrite(RDA_ADDR, byteArrayOf(0x04, 0xE1.toByte()))
+        i2cWrite(RDA_ADDR, byteArrayOf(0x2B, 0x95.toByte()))
+        i2cWrite(RDA_ADDR, byteArrayOf(0x07, ((fw shr 24) and 0xFF).toByte()))
+        i2cWrite(RDA_ADDR, byteArrayOf(0x08, ((fw shr 16) and 0xFF).toByte()))
+        i2cWrite(RDA_ADDR, byteArrayOf(0x09, ((fw shr 8) and 0xFF).toByte()))
+        i2cWrite(RDA_ADDR, byteArrayOf(0x0A, (fw and 0xFF).toByte()))
+        i2cWrite(RDA_ADDR, byteArrayOf(0x0B, bw.toByte()))
+        i2cWrite(RDA_ADDR, byteArrayOf(0x04, 0xE3.toByte()))
+        i2cWrite(RDA_ADDR, byteArrayOf(0x2B, 0x97.toByte()))
+        Thread.sleep(5)
+
+        // 3. Close AVL62X1 I2C Repeater (0x11801C = 0x06)
+        repeat(3) { avlWriteU32(AVL_REG_REPEATER, 0x00000006) }
     }
 
-    private fun sendDiseqc(port: Int, isH: Boolean, highBand: Boolean) {
-        if (port !in 1..4) return
-        try {
-            val sw = ((port - 1) shl 2) or (if (isH) 2 else 0) or (if (highBand) 1 else 0)
-            val msg = (0xE0 shl 24) or (0x10 shl 16) or (0x38 shl 8) or (0xF0 or sw)
-            avlWriteU32(0x16C010, msg)
-            avlWriteU32(0x16C004, 0x04000001)
-            Thread.sleep(50)
-        } catch (_: Exception) {}
+    private fun set22kHzTone(enable: Boolean) {
+        var ctrl = ByteBuffer.wrap(avlReadBytes(0x16C000, 4)).order(ByteOrder.BIG_ENDIAN).int
+        if (enable) {
+            ctrl = (ctrl and 0xFFFFFFF8.toInt()) or 0x03
+            avlWriteU32(0x16C000, ctrl)
+            ctrl = ctrl or (1 shl 10)
+        } else {
+            ctrl = ctrl and 0xFFFFF3FF.toInt()
+        }
+        avlWriteU32(0x16C000, ctrl)
+    }
+
+    private fun sendDiseqc10(portIdx: Int, horizontal: Boolean, highBand: Boolean) {
+        val nibble = ((portIdx and 0x03) shl 2) or (if (horizontal) 0x02 else 0x00) or (if (highBand) 0x01 else 0x00)
+        val msg = byteArrayOf(0xE0.toByte(), 0x10, 0x38, (0xF0 or nibble).toByte())
+        set22kHzTone(false)
+        Thread.sleep(15)
+        var ctrl = ByteBuffer.wrap(avlReadBytes(0x16C000, 4)).order(ByteOrder.BIG_ENDIAN).int
+        ctrl = (ctrl and 0xFFFFF3F8.toInt()) or (1 shl 3)
+        avlWriteU32(0x16C000, ctrl)
+        for (b in msg) {
+            avlWriteU32(0x16C080, b.toInt() and 0xFF)
+        }
+        avlWriteU32(0x16C000, (ctrl and 0xFFFFFF00.toInt()) or 0x08 or ((msg.size - 1) shl 4) or 0x04)
+        Thread.sleep(60)
     }
 
     fun tuneTransponder(freqMhz: Int, pol: String, srKsps: Int, lnbLow: Int = 9750, lnbHigh: Int = 10600, diseqcPort: Int = 0): SignalStatus {
@@ -317,23 +366,23 @@ class KankyUsbDriver(private val context: Context) {
             try {
                 tuneRda5815m(ifMhz, srKsps)
 
-                avlWriteU32(0x12000C, 0)
-                avlWriteU32(0x120008, 0)
-                avlWriteU32(0x12000C, 1)
-                avlWriteU32(0x120008, if (isH) 1 else 0)
+                // LNB Power ON & Polarity (13V/V -> 0, 18V/H -> 1)
+                avlWriteU32(0x12000C, 0x00000000)
+                avlWriteU32(0x120008, 0x00000000)
+                avlWriteU32(0x12000C, 0x00000001)
+                avlWriteU32(0x120008, if (isH) 0x00000001 else 0x00000000)
 
-                val ctrl = ByteBuffer.wrap(avlReadBytes(0x16C000, 4)).order(ByteOrder.BIG_ENDIAN).int
-                avlWriteU32(0x16C000, if (highBand) (ctrl or 0x01) else (ctrl and 0x01.inv()))
+                if (diseqcPort > 0) sendDiseqc10(diseqcPort - 1, isH, highBand)
+                set22kHzTone(highBand)
                 Thread.sleep(40)
-                if (diseqcPort in 1..4) sendDiseqc(diseqcPort, isH, highBand)
 
                 waitAvlReady()
-                avlWriteU16(0x000200, 0x0003)
+                avlWriteU16(AVL_REG_HOST_CMD, 0x0003)
                 waitAvlReady()
 
                 avlWriteBytes(0x000851, byteArrayOf(0x00))
                 avlWriteBytes(0x000852, byteArrayOf(0x01))
-                avlWriteU32(0x000840, srKsps * 1000)
+                avlWriteU32(AVL_REG_SR_HZ, srKsps * 1000)
                 avlWriteU32(0x000830, 0x00000000)
                 avlWriteU32(0x00085C, 0x00800000)
                 avlWriteBytes(0xA00605, byteArrayOf(0xFF.toByte()))
@@ -341,10 +390,10 @@ class KankyUsbDriver(private val context: Context) {
                 avlWriteBytes(0xA00604, byteArrayOf(0x00))
 
                 waitAvlReady()
-                avlWriteU16(0x000200, 0x0002)
+                avlWriteU16(AVL_REG_HOST_CMD, 0x0002)
                 waitAvlReady()
 
-                repeat(30) {
+                repeat(35) {
                     Thread.sleep(40)
                     val st = getSignalStatus()
                     if (st.locked) return st
@@ -359,10 +408,10 @@ class KankyUsbDriver(private val context: Context) {
     fun getSignalStatus(): SignalStatus {
         if (!connected || !demodReady) return SignalStatus(false, 0, 0)
         return try {
-            val fec = avlReadBytes(0x000A00, 1).firstOrNull()?.toInt()?.and(0xFF) ?: 0
-            val demod = avlReadBytes(0x000A04, 1).firstOrNull()?.toInt()?.and(0xFF) ?: 0
-            val sync = avlReadBytes(0x000A08, 1).firstOrNull()?.toInt()?.and(0xFF) ?: 0
-            val snrBytes = avlReadBytes(0x000A42, 2)
+            val fec = avlReadBytes(AVL_REG_FEC_LOCK, 1).firstOrNull()?.toInt()?.and(0xFF) ?: 0
+            val demod = avlReadBytes(AVL_REG_DEMOD_LOCK, 1).firstOrNull()?.toInt()?.and(0xFF) ?: 0
+            val sync = avlReadBytes(AVL_REG_SYNC_LOCK, 1).firstOrNull()?.toInt()?.and(0xFF) ?: 0
+            val snrBytes = avlReadBytes(AVL_REG_SNR_RAW, 2)
             val snrRaw = if (snrBytes.size >= 2) ByteBuffer.wrap(snrBytes).order(ByteOrder.BIG_ENDIAN).short.toInt() and 0xFFFF else 0
             val locked = (fec == 1 && demod == 1 && sync == 1)
             val snrDb = snrRaw / 100.0
