@@ -1,0 +1,70 @@
+name: Build Hazo TV APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Organize Android Project
+        run: |
+          mkdir -p app/src/main/java/com/hazotv/app
+          mkdir -p app/src/main/res/layout app/src/main/res/xml app/src/main/res/drawable app/src/main/res/values app/src/main/assets
+          mv -f AndroidManifest.xml app/src/main/ 2>/dev/null || true
+          mv -f KankyUsbDriver.kt MainActivity.kt app/src/main/java/com/hazotv/app/ 2>/dev/null || true
+          mv -f activity_main.xml app/src/main/res/layout/ 2>/dev/null || true
+          mv -f device_filter.xml app/src/main/res/xml/ 2>/dev/null || true
+          mv -f styles.xml app/src/main/res/values/ 2>/dev/null || true
+          mv -f liquid_glass_bg.xml hazo_logo.png app/src/main/res/drawable/ 2>/dev/null || true
+          mv -f kanky_cold_init.json satellites.json tkgs_conf.json app/src/main/assets/ 2>/dev/null || true
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.hazotv.app"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.hazotv.app"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("androidx.recyclerview:recyclerview:1.3.2")
+              implementation("androidx.media3:media3-exoplayer:1.4.1")
+              implementation("androidx.media3:media3-ui:1.4.1")
+          }
+          EOF
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HazoTV-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
