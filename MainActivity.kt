@@ -1275,8 +1275,7 @@ class MainActivity : AppCompatActivity() {
         val tvLog = TextView(this).apply {
             setPadding(36, 24, 36, 24)
             textSize = 12f
-            text = "Çoklu uydu taraması başlatılıyor (${plan.size} uydu)...
-"
+            text = "Çoklu uydu taraması başlatılıyor (${plan.size} uydu)...\n"
         }
         val sv = ScrollView(this).apply { addView(tvLog) }
         val dlg = AlertDialog.Builder(this)
@@ -1291,8 +1290,7 @@ class MainActivity : AppCompatActivity() {
             for ((sat, port, _) in plan) {
                 val found = driver.scanSatellite(sat.name, sat.tps, sat.lnbLow, sat.lnbHigh, port, 30) { msg ->
                     uiHandler.post {
-                        tvLog.append("$msg
-")
+                        tvLog.append("$msg\n")
                         sv.post { sv.fullScroll(View.FOCUS_DOWN) }
                     }
                 }
@@ -1393,12 +1391,7 @@ class MainActivity : AppCompatActivity() {
                             try {
                                 val body = exportSyncJsonString().toByteArray(Charsets.UTF_8)
                                 val out = sock.getOutputStream()
-                                val hdr = "HTTP/1.1 200 OK
-Content-Type: application/json; charset=utf-8
-Content-Length: ${body.size}
-Connection: close
-
-"
+                                val hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
                                 out.write(hdr.toByteArray(Charsets.US_ASCII))
                                 out.write(body)
                                 out.flush()
@@ -1466,11 +1459,7 @@ Connection: close
                         val addr = startSyncServer()
                         AlertDialog.Builder(this)
                             .setTitle("📡 Telefon Paylaşımı Açık")
-                            .setMessage("PC'deki Hazo TV -> Ayarlar -> Telefon Senkron bölümüne şu adresi yazın:
-
-$addr
-
-(Aynı Wi-Fi ağında olmalısınız)")
+                            .setMessage("PC'deki Hazo TV -> Ayarlar -> Telefon Senkron bölümüne şu adresi yazın:\n\n$addr\n\n(Aynı Wi-Fi ağında olmalısınız)")
                             .setPositiveButton("Tamam", null)
                             .setNeutralButton("Durdur") { _, _ -> stopSyncServer() }
                             .show()
