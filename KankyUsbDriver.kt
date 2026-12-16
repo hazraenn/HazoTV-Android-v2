@@ -72,6 +72,7 @@ class KankyUsbDriver(private val context: Context) {
     @Volatile var connected = false
     @Volatile var demodReady = false
     @Volatile var streaming = false
+    @Volatile var powerSaveMode = false
     @Volatile var isOpening = false
     var lastError: String = ""
     private var streamThread: Thread? = null
@@ -488,10 +489,26 @@ class KankyUsbDriver(private val context: Context) {
         }
     }
 
+    fun stopStreamServer() {
+        streaming = false
+        rawPacketCallback = null
+        synchronized(outLock) {
+            try { clientOut?.close() } catch (_: Exception) {}
+            try { clientSocket?.close() } catch (_: Exception) {}
+            clientOut = null; clientSocket = null
+        }
+        try { serverSocket?.close() } catch (_: Exception) {}
+        serverSocket = null
+    }
+
     fun startStreamServer() {
         if (streaming || !connected) return
         streaming = true
-        val queue = ArrayBlockingQueue<ByteArray>(256)
+        val bufSize = if (powerSaveMode) 65536 else 32768
+        val poolCount = 12
+        val freePool = ArrayBlockingQueue<ByteArray>(poolCount)
+        repeat(poolCount) { freePool.offer(ByteArray(bufSize)) }
+        val queue = ArrayBlockingQueue<Pair<ByteArray, Int>>(poolCount)
 
         // 1. Local HTTP MPEG-TS Server (zero packet loss over TCP loopback for ExoPlayer)
         httpThread = Thread {
@@ -523,14 +540,15 @@ class KankyUsbDriver(private val context: Context) {
             } catch (_: Exception) {}
         }.apply { isDaemon = true; start() }
 
-        // 2. USB Producer Thread: 4 x 32KB async UsbRequest pipeline
+        // 2. USB Producer Thread: Zero-allocation async UsbRequest pipeline
         streamThread = Thread {
-            try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) } catch (_: Exception) {}
+            try {
+                Process.setThreadPriority(if (powerSaveMode) Process.THREAD_PRIORITY_BACKGROUND else Process.THREAD_PRIORITY_URGENT_AUDIO)
+            } catch (_: Exception) {}
             val c = conn ?: return@Thread
             val ep = epTs ?: return@Thread
 
-            val reqCount = 4
-            val bufSize = 32768
+            val reqCount = if (powerSaveMode) 3 else 4
             val reqs = Array(reqCount) { UsbRequest().apply { initialize(c, ep) } }
             val bufs = Array(reqCount) { ByteBuffer.allocateDirect(bufSize) }
             var useAsync = true
@@ -555,9 +573,12 @@ class KankyUsbDriver(private val context: Context) {
                         b.flip()
                         val n = b.remaining()
                         if (n > 0) {
-                            val copy = ByteArray(n)
-                            b.get(copy)
-                            queue.offer(copy)
+                            val pooled = freePool.poll() ?: ByteArray(bufSize)
+                            val copyLen = min(n, pooled.size)
+                            b.get(pooled, 0, copyLen)
+                            if (!queue.offer(pooled to copyLen)) {
+                                freePool.offer(pooled)
+                            }
                         }
                         if (streaming) {
                             b.clear()
@@ -570,31 +591,42 @@ class KankyUsbDriver(private val context: Context) {
                     try { r.close() } catch (_: Exception) {}
                 }
             } else {
-                val raw = ByteArray(65536)
+                val raw = ByteArray(bufSize)
                 while (streaming) {
                     val n = c.bulkTransfer(ep, raw, raw.size, 300)
-                    if (n > 0) queue.offer(raw.copyOf(n))
+                    if (n > 0) {
+                        val pooled = freePool.poll() ?: ByteArray(bufSize)
+                        val copyLen = min(n, pooled.size)
+                        System.arraycopy(raw, 0, pooled, 0, copyLen)
+                        if (!queue.offer(pooled to copyLen)) freePool.offer(pooled)
+                    }
                 }
             }
         }.apply { isDaemon = true; start() }
 
         // 3. TS Demux & SPTS Filter Consumer Thread
         sendThread = Thread {
-            try { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) } catch (_: Exception) {}
+            try {
+                Process.setThreadPriority(if (powerSaveMode) Process.THREAD_PRIORITY_DEFAULT else Process.THREAD_PRIORITY_DISPLAY)
+            } catch (_: Exception) {}
             val acc = ByteArray(262144)
             var accLen = 0
-            val outBatch = ByteArray(TS_PACKET_SIZE * 24)
+            val outBatch = ByteArray(TS_PACKET_SIZE * (if (powerSaveMode) 64 else 24))
             var outLen = 0
             var pktBuf: ByteArray? = null
 
             while (streaming) {
-                val chunk = queue.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                if (accLen + chunk.size > acc.size) accLen = 0
-                System.arraycopy(chunk, 0, acc, accLen, chunk.size)
-                accLen += chunk.size
+                val item = queue.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                val chunk = item.first
+                val chunkLen = item.second
+                if (accLen + chunkLen > acc.size) accLen = 0
+                System.arraycopy(chunk, 0, acc, accLen, chunkLen)
+                accLen += chunkLen
+                freePool.offer(chunk)
 
                 var pos = 0
                 val cb = rawPacketCallback
+                val parseEit = !powerSaveMode
                 while (pos + TS_PACKET_SIZE <= accLen) {
                     if (acc[pos].toInt() != 0x47) {
                         pos++
@@ -607,7 +639,7 @@ class KankyUsbDriver(private val context: Context) {
                     }
 
                     val pid = ((acc[pos + 1].toInt() and 0x1F) shl 8) or (acc[pos + 2].toInt() and 0xFF)
-                    if (pid == 0x0012 && (acc[pos + 1].toInt() and 0x40) != 0) {
+                    if (parseEit && pid == 0x0012 && (acc[pos + 1].toInt() and 0x40) != 0) {
                         eitReader.feedPacket(acc, pos)
                     }
                     val pktToSend = filterPacket(acc, pos, pid)

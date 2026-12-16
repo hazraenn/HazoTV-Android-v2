@@ -549,6 +549,21 @@
                         android:clickable="true" />
 
                     <Button
+                        android:id="@+id/btnSetPowerSave"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="🔋 Pil Tasarrufu: Kapalı"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
                         android:id="@+id/btnSetSleep"
                         android:layout_width="match_parent"
                         android:layout_height="32dp"

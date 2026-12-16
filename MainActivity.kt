@@ -110,6 +110,7 @@ class MainActivity : AppCompatActivity() {
     private var lnbHigh = 10600
     private var diseqcPort = 0
     private var pipEnabled = false
+    private var powerSaveMode = false
     private var activeRecFile: File? = null
     @Volatile private var tuneSeq = 0
     private var deviceKind = DeviceKind.PHONE
@@ -226,7 +227,7 @@ class MainActivity : AppCompatActivity() {
             R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu,
             R.id.btnBackToChannels, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetPip,
             R.id.btnSetTkgs, R.id.btnSetScan, R.id.btnSetSort, R.id.btnSetHazoList, R.id.btnSetMultiSat,
-            R.id.btnSetSync, R.id.btnSetSleep,
+            R.id.btnSetSync, R.id.btnSetPowerSave, R.id.btnSetSleep,
             R.id.btnSetAntenna, R.id.btnSetReset, R.id.btnSetReconnect, R.id.btnSetDiag
         )) {
             findViewById<Button>(bid).apply {
@@ -279,6 +280,25 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnSetMultiSat).setOnClickListener { showMultiSatDialog() }
         findViewById<Button>(R.id.btnSetSync).setOnClickListener { showSyncDialog() }
         btnSetSleep.setOnClickListener { showSleepTimerDialog() }
+        findViewById<Button>(R.id.btnSetPowerSave).apply {
+            text = if (powerSaveMode) "🔋 Pil Tasarrufu: Açık" else "🔋 Pil Tasarrufu: Kapalı"
+            setOnClickListener {
+                powerSaveMode = !powerSaveMode
+                driver.powerSaveMode = powerSaveMode
+                saveMemory()
+                text = if (powerSaveMode) "🔋 Pil Tasarrufu: Açık" else "🔋 Pil Tasarrufu: Kapalı"
+                if (driver.connected && driver.streaming) {
+                    driver.stopStreamServer()
+                    driver.startStreamServer()
+                    tuneChannel(currentIdx)
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    if (powerSaveMode) "Pil Tasarrufu açıldı (düşük CPU/EPG kapalı)" else "Pil Tasarrufu kapatıldı",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
         findViewById<Button>(R.id.btnSetAntenna).setOnClickListener { showAntennaDialog() }
         findViewById<Button>(R.id.btnSetReset).setOnClickListener {
             channels.clear()
@@ -349,7 +369,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        driver = KankyUsbDriver(this)
+        driver = KankyUsbDriver(this).also { it.powerSaveMode = powerSaveMode }
         usbManager = getSystemService(USB_SERVICE) as UsbManager
         val filter = IntentFilter().apply {
             addAction(ACTION_USB_PERM)
@@ -441,6 +461,26 @@ class MainActivity : AppCompatActivity() {
         infoBanner.layoutParams = bannerLp
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (driver.connected && !driver.streaming) {
+            driver.startStreamServer()
+            tuneChannel(currentIdx)
+        }
+        uiHandler.removeCallbacks(epgRefreshRun)
+        if (!powerSaveMode) uiHandler.postDelayed(epgRefreshRun, 2500)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!inPip && !driver.isRecording) {
+            uiHandler.removeCallbacks(epgRefreshRun)
+            player?.pause()
+            if (driver.streaming) driver.stopStreamServer()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         hideSystemBars()
@@ -526,6 +566,7 @@ class MainActivity : AppCompatActivity() {
         lnbHigh = prefs.getInt("lnb_high", 10600)
         diseqcPort = prefs.getInt("diseqc", 0)
         pipEnabled = prefs.getBoolean("pip_enabled", false)
+        powerSaveMode = prefs.getBoolean("power_save", false)
         val savedJson = prefs.getString("channels_json", null)
         if (!savedJson.isNullOrEmpty()) {
             try {
@@ -568,6 +609,7 @@ class MainActivity : AppCompatActivity() {
             .putInt("lnb_high", lnbHigh)
             .putInt("diseqc", diseqcPort)
             .putBoolean("pip_enabled", pipEnabled)
+            .putBoolean("power_save", powerSaveMode)
             .putString("channels_json", arr.toString())
             .apply()
     }
