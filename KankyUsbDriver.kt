@@ -8,6 +8,7 @@ import android.hardware.usb.UsbManager
 import android.hardware.usb.UsbRequest
 import android.os.Build
 import android.os.Process
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
@@ -825,36 +826,54 @@ class KankyUsbDriver(private val context: Context) {
         return emptyList()
     }
 
-    fun scanTurksatSample(lnbLow: Int, lnbHigh: Int, diseqcPort: Int, onLog: (String) -> Unit): List<ScannedChannel> {
+    data class SatelliteDef(val name: String, val lnbLow: Int, val lnbHigh: Int, val tps: List<Triple<Int, String, Int>>)
+
+    fun loadSatellites(): List<SatelliteDef> {
+        val result = mutableListOf<SatelliteDef>()
+        try {
+            val raw = context.assets.open("satellites.json").bufferedReader().use { it.readText() }
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val name = o.optString("name", "Uydu ${i + 1}")
+                val lnbParts = o.optString("lnb", "9750,10600").split(",")
+                val low = lnbParts.getOrNull(0)?.trim()?.toIntOrNull() ?: 9750
+                val high = lnbParts.getOrNull(1)?.trim()?.toIntOrNull() ?: 10600
+                val tpsArr = o.optJSONArray("tps")
+                val tps = mutableListOf<Triple<Int, String, Int>>()
+                if (tpsArr != null) {
+                    for (j in 0 until tpsArr.length()) {
+                        val tp = tpsArr.getJSONObject(j)
+                        val f = tp.optInt("freq", 0)
+                        val p = tp.optString("pol", "V").uppercase()
+                        val sr = tp.optInt("sr", 27500)
+                        if (f > 0) tps.add(Triple(f, p, sr))
+                    }
+                }
+                if (tps.isNotEmpty()) result.add(SatelliteDef(name, low, high, tps))
+            }
+        } catch (_: Exception) {}
+        return result
+    }
+
+    fun scanSatellite(
+        satName: String,
+        tpsInput: List<Triple<Int, String, Int>>,
+        lnbLow: Int,
+        lnbHigh: Int,
+        diseqcPort: Int,
+        maxTps: Int = 35,
+        onLog: (String) -> Unit
+    ): List<ScannedChannel> {
         if (!connected || !demodReady) {
             onLog("HATA: USB cihazı bağlı değil.")
             return emptyList()
         }
         if (!streaming) startStreamServer()
-        val tps = mutableListOf<Triple<Int, String, Int>>()
-        try {
-            val satObj = JSONObject(context.assets.open("satellites.json").bufferedReader().use { it.readText() })
-            val keys = satObj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                if (k.contains("42.0") || k.contains("Turksat", true)) {
-                    val arr = satObj.getJSONArray(k)
-                    for (i in 0 until min(arr.length(), 25)) {
-                        val o = arr.getJSONObject(i)
-                        tps.add(Triple(o.getInt("freq"), o.getString("pol").uppercase(), o.getInt("sr")))
-                    }
-                    break
-                }
-            }
-        } catch (_: Exception) {}
-        if (tps.isEmpty()) {
-            tps.add(Triple(11958, "V", 27500))
-            tps.add(Triple(12053, "H", 27500))
-            tps.add(Triple(12380, "V", 27500))
-        }
-
+        val tps = tpsInput.take(maxTps)
         val out = mutableListOf<ScannedChannel>()
         val seen = HashSet<String>()
+        onLog("Uydu: $satName (DiSEqC=${if (diseqcPort == 0) "Kapalı" else "Port $diseqcPort"}, ${tps.size} TP)")
         for (i in tps.indices) {
             val (f, p, sr) = tps[i]
             onLog("[${i + 1}/${tps.size}] Taranıyor: $f MHz $p SR=$sr...")
@@ -872,6 +891,17 @@ class KankyUsbDriver(private val context: Context) {
             onLog("  -> ${found.size} kanal (Toplam: ${out.size})")
         }
         return out
+    }
+
+    fun scanTurksatSample(lnbLow: Int, lnbHigh: Int, diseqcPort: Int, onLog: (String) -> Unit): List<ScannedChannel> {
+        val sats = loadSatellites()
+        val turksat = sats.firstOrNull { it.name.contains("Türksat", true) || it.name.contains("Turksat", true) }
+        val tps = turksat?.tps ?: listOf(
+            Triple(11958, "V", 27500),
+            Triple(12053, "H", 27500),
+            Triple(12380, "V", 27500)
+        )
+        return scanSatellite(turksat?.name ?: "Türksat 4A/5B/6A", tps, lnbLow, lnbHigh, diseqcPort, 25, onLog)
     }
 
     fun close() {

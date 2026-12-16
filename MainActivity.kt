@@ -27,7 +27,16 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.URL
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
@@ -58,7 +67,18 @@ import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
-    data class Channel(var num: Int, val name: String, val freq: Int, val pol: String, val sr: Int, val sid: Int, val tag: String)
+    data class Channel(
+        var num: Int,
+        val name: String,
+        val freq: Int,
+        val pol: String,
+        val sr: Int,
+        val sid: Int,
+        val tag: String,
+        var fav: String = "",
+        var sat: String = "Türksat 4A/5B/6A",
+        var diseqc: Int = 0
+    )
 
     private enum class DeviceKind { PHONE, TABLET, TV }
 
@@ -77,7 +97,13 @@ class MainActivity : AppCompatActivity() {
 
     private val channels = mutableListOf<Channel>().apply { addAll(defaultChannels) }
     private var filterTag = "ALL"
+    private var searchQuery = ""
+    private var selectedFavGroup = ""
+    private val favGroups = arrayOf("Favoriler", "Haber", "Spor", "Sinema", "Çocuk", "Belgesel", "Müzik")
     private var visibleChannels = mutableListOf<Channel>()
+    private var sleepRemainingMin = 0
+    @Volatile private var syncServerRunning = false
+    private var syncServer: ServerSocket? = null
 
     private var currentIdx = 0
     private var lnbLow = 9750
@@ -106,10 +132,27 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pbQuality: ProgressBar
     private lateinit var tvUsbStatus: TextView
     private lateinit var rvChannels: RecyclerView
+    private lateinit var etSearchChannel: EditText
+    private lateinit var btnSetSleep: Button
     private lateinit var adapter: ChannelAdapter
     private lateinit var gestureDetector: GestureDetector
     private val uiHandler = Handler(Looper.getMainLooper())
     private val hideBannerRun = Runnable { infoBanner.visibility = View.GONE }
+    private val sleepTickRun = object : Runnable {
+        override fun run() {
+            if (sleepRemainingMin <= 0) return
+            sleepRemainingMin--
+            if (sleepRemainingMin <= 0) {
+                updateSleepBtn()
+                Toast.makeText(this@MainActivity, "Uyku zamanlayıcısı doldu, Hazo TV kapatılıyor", Toast.LENGTH_LONG).show()
+                try { driver.close() } catch (_: Exception) {}
+                finishAffinity()
+            } else {
+                updateSleepBtn()
+                uiHandler.postDelayed(this, 60_000L)
+            }
+        }
+    }
     private val epgRefreshRun = object : Runnable {
         override fun run() {
             updateEpgUi()
@@ -171,16 +214,19 @@ class MainActivity : AppCompatActivity() {
         pbQuality = findViewById(R.id.pbQuality)
         tvUsbStatus = findViewById(R.id.tvUsbStatus)
         rvChannels = findViewById(R.id.rvChannels)
+        etSearchChannel = findViewById(R.id.etSearchChannel)
+        btnSetSleep = findViewById(R.id.btnSetSleep)
 
         applyResponsiveLayout()
         loadMemory()
         refreshVisibleList()
 
         for (bid in intArrayOf(
-            R.id.btnCloseList, R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k,
+            R.id.btnCloseList, R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k, R.id.btnFilterFav,
             R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu,
             R.id.btnBackToChannels, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetPip,
-            R.id.btnSetTkgs, R.id.btnSetScan, R.id.btnSetSort,
+            R.id.btnSetTkgs, R.id.btnSetScan, R.id.btnSetSort, R.id.btnSetHazoList, R.id.btnSetMultiSat,
+            R.id.btnSetSync, R.id.btnSetSleep,
             R.id.btnSetAntenna, R.id.btnSetReset, R.id.btnSetReconnect, R.id.btnSetDiag
         )) {
             findViewById<Button>(bid).apply {
@@ -195,6 +241,19 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnFilterFhd).setOnClickListener { setFilter("FHD") }
         findViewById<Button>(R.id.btnFilterHd).setOnClickListener { setFilter("HD") }
         findViewById<Button>(R.id.btnFilter4k).setOnClickListener { setFilter("4K") }
+        findViewById<Button>(R.id.btnFilterFav).apply {
+            setOnClickListener { setFilter("FAV") }
+            setOnLongClickListener { showFavGroupFilterDialog(); true }
+        }
+        etSearchChannel.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                searchQuery = s?.toString()?.trim() ?: ""
+                refreshVisibleList()
+                adapter.notifyDataSetChanged()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
 
         findViewById<Button>(R.id.btnListUp).setOnClickListener { moveSelectedChannel(-1) }
         findViewById<Button>(R.id.btnListDown).setOnClickListener { moveSelectedChannel(1) }
@@ -216,6 +275,10 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnSetTkgs).setOnClickListener { startTkgsDialog() }
         findViewById<Button>(R.id.btnSetScan).setOnClickListener { startScanDialog() }
         findViewById<Button>(R.id.btnSetSort).setOnClickListener { openSortManagerDialog() }
+        findViewById<Button>(R.id.btnSetHazoList).setOnClickListener { applyHazoChannelOrder() }
+        findViewById<Button>(R.id.btnSetMultiSat).setOnClickListener { showMultiSatDialog() }
+        findViewById<Button>(R.id.btnSetSync).setOnClickListener { showSyncDialog() }
+        btnSetSleep.setOnClickListener { showSleepTimerDialog() }
         findViewById<Button>(R.id.btnSetAntenna).setOnClickListener { showAntennaDialog() }
         findViewById<Button>(R.id.btnSetReset).setOnClickListener {
             channels.clear()
@@ -347,7 +410,7 @@ class MainActivity : AppCompatActivity() {
                 tvQualityLbl.textSize = 8.5f
                 tvUsbStatus.textSize = 8.5f
                 for (bid in intArrayOf(
-                    R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k,
+                    R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k, R.id.btnFilterFav,
                     R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu
                 )) {
                     findViewById<Button>(bid).apply {
@@ -402,16 +465,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun setFilter(tag: String) {
         filterTag = tag
+        if (tag != "FAV") selectedFavGroup = ""
         refreshVisibleList()
         adapter.notifyDataSetChanged()
     }
 
     private fun refreshVisibleList() {
-        visibleChannels = if (filterTag == "ALL") {
-            channels.toMutableList()
-        } else {
-            channels.filter { it.tag.equals(filterTag, ignoreCase = true) }.toMutableList()
-        }
+        val q = normalizeTr(searchQuery)
+        visibleChannels = channels.filter { ch ->
+            val tagOk = when (filterTag) {
+                "ALL" -> true
+                "FAV" -> ch.fav.isNotEmpty() && (selectedFavGroup.isEmpty() || ch.fav.equals(selectedFavGroup, true))
+                else -> ch.tag.equals(filterTag, ignoreCase = true)
+            }
+            val qOk = q.isEmpty() || normalizeTr(ch.name).contains(q) || ch.num.toString().contains(q)
+            tagOk && qOk
+        }.toMutableList()
     }
 
     private fun tryConnectUsb() {
@@ -465,7 +534,18 @@ class MainActivity : AppCompatActivity() {
                     channels.clear()
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
-                        channels.add(Channel(o.getInt("num"), o.getString("name"), o.getInt("freq"), o.getString("pol"), o.getInt("sr"), o.getInt("sid"), o.optString("tag", "HD")))
+                        channels.add(Channel(
+                            o.getInt("num"),
+                            o.getString("name"),
+                            o.getInt("freq"),
+                            o.getString("pol"),
+                            o.getInt("sr"),
+                            o.getInt("sid"),
+                            o.optString("tag", "HD"),
+                            o.optString("fav", ""),
+                            o.optString("sat", "Türksat 4A/5B/6A"),
+                            o.optInt("diseqc", 0)
+                        ))
                     }
                 }
             } catch (_: Exception) {}
@@ -479,6 +559,7 @@ class MainActivity : AppCompatActivity() {
             arr.put(JSONObject().apply {
                 put("num", c.num); put("name", c.name); put("freq", c.freq)
                 put("pol", c.pol); put("sr", c.sr); put("sid", c.sid); put("tag", c.tag)
+                put("fav", c.fav); put("sat", c.sat); put("diseqc", c.diseqc)
             })
         }
         getSharedPreferences("hazo_prefs", MODE_PRIVATE).edit()
@@ -749,7 +830,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateBannerText(ch: Channel) {
         tvChNum.text = "%04d".format(ch.num)
         tvChName.text = "${ch.name}  [${ch.tag}]"
-        tvTpInfo.text = "Türksat 4A/5B/6A 42.0°E • ${ch.freq} MHz ${ch.pol} • SR ${ch.sr}"
+        tvTpInfo.text = "${ch.sat} • ${ch.freq} MHz ${ch.pol} • SR ${ch.sr}"
         updateEpgUi()
     }
 
@@ -765,7 +846,8 @@ class MainActivity : AppCompatActivity() {
             val mySeq = ++tuneSeq
             Thread {
                 driver.setTargetSid(ch.sid)
-                val st = driver.tuneTransponder(ch.freq, ch.pol, ch.sr, lnbLow, lnbHigh, diseqcPort)
+                val port = if (ch.diseqc > 0) ch.diseqc else diseqcPort
+                val st = driver.tuneTransponder(ch.freq, ch.pol, ch.sr, lnbLow, lnbHigh, port)
                 if (mySeq != tuneSeq) return@Thread
                 uiHandler.post {
                     if (mySeq != tuneSeq) return@post
@@ -936,10 +1018,464 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         uiHandler.removeCallbacks(epgRefreshRun)
+        uiHandler.removeCallbacks(sleepTickRun)
+        stopSyncServer()
         super.onDestroy()
         try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
         player?.release()
         driver.close()
+    }
+
+
+    private fun normalizeTr(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (c in s.uppercase(Locale.ROOT)) {
+            sb.append(when (c) {
+                'İ', 'I', 'ı' -> 'I'
+                'Ş', 'ş' -> 'S'
+                'Ç', 'ç' -> 'C'
+                'Ğ', 'ğ' -> 'G'
+                'Ü', 'ü' -> 'U'
+                'Ö', 'ö' -> 'O'
+                else -> c
+            })
+        }
+        return sb.toString().replace(Regex("[^A-Z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun applyHazoChannelOrder() {
+        val hazoOrder = listOf(
+            listOf("TRT 1 HD", "TRT 1"),
+            listOf("TRT HABER HD", "TRT HABER"),
+            listOf("TRT MUZIK HD", "TRT MUZIK"),
+            listOf("TRT COCUK HD", "TRT COCUK"),
+            listOf("KANAL 7 HD", "KANAL 7"),
+            listOf("NOW HD", "NOW", "FOX HD"),
+            listOf("KANAL D HD", "KANAL D"),
+            listOf("STAR TV HD", "STAR TV"),
+            listOf("SHOW HD", "SHOW TV HD", "SHOW TV"),
+            listOf("ATV HD", "ATV"),
+            listOf("A HABER HD", "A HABER"),
+            listOf("TGRT HABER HD", "TGRT HABER"),
+            listOf("CNN TURK HD", "CNN TURK"),
+            listOf("SHOW MAX HD", "SHOWMAX HD", "SHOW MAX"),
+            listOf("A2 HD", "A2"),
+            listOf("TV 2 HD", "TEVE2 HD", "TEVE 2 HD", "TEVE2", "TV 2"),
+            listOf("ORDU ALTAS TV", "ORDU ALTAS", "ALTAS TV"),
+            listOf("360 HD", "360"),
+            listOf("BEYAZ TV HD", "BEYAZ TV"),
+            listOf("TLC HD", "TLC"),
+            listOf("DMAX HD", "DMAX"),
+            listOf("CARTOON NETWORK"),
+            listOf("MINIKA COCUK"),
+            listOf("MINIKA GO")
+        )
+        val remaining = channels.toMutableList()
+        val ordered = mutableListOf<Channel>()
+        var matched = 0
+        for (aliases in hazoOrder) {
+            var foundIdx = -1
+            for (alias in aliases) {
+                foundIdx = remaining.indexOfFirst { normalizeTr(it.name) == alias }
+                if (foundIdx >= 0) break
+            }
+            if (foundIdx < 0) {
+                for (alias in aliases) {
+                    foundIdx = remaining.indexOfFirst { normalizeTr(it.name).contains(alias) }
+                    if (foundIdx >= 0) break
+                }
+            }
+            if (foundIdx >= 0) {
+                ordered.add(remaining.removeAt(foundIdx))
+                matched++
+            }
+        }
+        ordered.addAll(remaining)
+        channels.clear()
+        ordered.forEachIndexed { i, ch ->
+            ch.num = i + 1
+            channels.add(ch)
+        }
+        currentIdx = 0
+        saveMemory()
+        refreshVisibleList()
+        adapter.notifyDataSetChanged()
+        showChannelsTab()
+        Toast.makeText(this, "HAZO Kanal Listesi uygulandı ($matched/24 kanal eşleşti)", Toast.LENGTH_LONG).show()
+    }
+
+    private fun showFavGroupFilterDialog() {
+        val opts = arrayOf("★ Tüm Favoriler") + favGroups
+        AlertDialog.Builder(this)
+            .setTitle("⭐ Favori Grubu Seç")
+            .setItems(opts) { _, w ->
+                selectedFavGroup = if (w == 0) "" else favGroups[w - 1]
+                setFilter("FAV")
+            }
+            .setNegativeButton("Kapat", null)
+            .show()
+    }
+
+    private fun showChannelQuickActions(idx: Int) {
+        if (idx !in channels.indices) return
+        val ch = channels[idx]
+        val opts = arrayOf("⭐ Favori Grubuna Ekle / Çıkar", "# Sıra Numarasını Değiştir", "⇄ Başka Kanalla Yer Değiştir")
+        AlertDialog.Builder(this)
+            .setTitle("${ch.num}. ${ch.name}")
+            .setItems(opts) { _, w ->
+                when (w) {
+                    0 -> showAssignFavDialog(idx)
+                    1 -> showJumpSlotDialog(idx)
+                    2 -> showSwapChannelDialog(idx)
+                }
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    private fun showAssignFavDialog(idx: Int) {
+        if (idx !in channels.indices) return
+        val ch = channels[idx]
+        val opts = favGroups + arrayOf("🚫 Favoriden Çıkar")
+        AlertDialog.Builder(this)
+            .setTitle("⭐ ${ch.name} — Favori Grubu")
+            .setItems(opts) { _, w ->
+                ch.fav = if (w < favGroups.size) favGroups[w] else ""
+                saveMemory()
+                refreshVisibleList()
+                adapter.notifyDataSetChanged()
+                Toast.makeText(this, if (ch.fav.isEmpty()) "Favoriden çıkarıldı" else "${ch.fav} grubuna eklendi", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    private fun updateSleepBtn() {
+        btnSetSleep.text = if (sleepRemainingMin > 0) {
+            "⏱ Uyku Zamanlayıcısı: $sleepRemainingMin dk"
+        } else {
+            "⏱ Uyku Zamanlayıcısı: Kapalı"
+        }
+    }
+
+    private fun showSleepTimerDialog() {
+        val labels = arrayOf("Kapalı", "15 Dakika", "30 Dakika", "45 Dakika", "60 Dakika", "90 Dakika", "120 Dakika")
+        val mins = intArrayOf(0, 15, 30, 45, 60, 90, 120)
+        AlertDialog.Builder(this)
+            .setTitle("⏱ Uyku Zamanlayıcısı")
+            .setItems(labels) { _, w ->
+                uiHandler.removeCallbacks(sleepTickRun)
+                sleepRemainingMin = mins[w]
+                updateSleepBtn()
+                if (sleepRemainingMin > 0) {
+                    uiHandler.postDelayed(sleepTickRun, 60_000L)
+                    Toast.makeText(this, "Uygulama $sleepRemainingMin dakika sonra kapanacak", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Uyku zamanlayıcısı kapatıldı", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    private fun showMultiSatDialog() {
+        val allSats = driver.loadSatellites()
+        if (allSats.isEmpty()) {
+            Toast.makeText(this, "Uydu veritabanı yüklenemedi", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = allSats.map { "${it.name} (${it.tps.size} TP)" }.toTypedArray()
+        val checked = BooleanArray(allSats.size) { i ->
+            allSats[i].name.contains("Türksat", true) || allSats[i].name.contains("Turksat", true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🛰️ Çoklu Uydu Seçimi (${allSats.size} Uydu)")
+            .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("DiSEqC & Tara") { _, _ ->
+                val selected = allSats.filterIndexed { i, _ -> checked[i] }
+                if (selected.isEmpty()) {
+                    Toast.makeText(this, "En az 1 uydu seçin", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                askMultiSatDiseqcAndScan(selected)
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    private fun askMultiSatDiseqcAndScan(selected: List<KankyUsbDriver.SatelliteDef>) {
+        val lay = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(36, 16, 36, 8) }
+        val editors = mutableListOf<Pair<KankyUsbDriver.SatelliteDef, EditText>>()
+        selected.forEachIndexed { idx, sat ->
+            val tv = TextView(this).apply { text = "${sat.name} — DiSEqC Port (0=Kapalı, 1-4):"; textSize = 12f }
+            val et = EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText((if (idx == 0 && diseqcPort > 0) diseqcPort else if (selected.size > 1) (idx + 1).coerceAtMost(4) else diseqcPort).toString())
+            }
+            lay.addView(tv); lay.addView(et)
+            editors.add(sat to et)
+        }
+        val sv = ScrollView(this).apply { addView(lay) }
+        AlertDialog.Builder(this)
+            .setTitle("DiSEqC Port Ataması")
+            .setView(sv)
+            .setPositiveButton("Taramayı Başlat") { _, _ ->
+                val plan = editors.map { (sat, et) ->
+                    Triple(sat, (et.text.toString().toIntOrNull() ?: 0).coerceIn(0, 4), sat.lnbLow)
+                }
+                runMultiSatScan(plan)
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    private fun runMultiSatScan(plan: List<Triple<KankyUsbDriver.SatelliteDef, Int, Int>>) {
+        val tvLog = TextView(this).apply {
+            setPadding(36, 24, 36, 24)
+            textSize = 12f
+            text = "Çoklu uydu taraması başlatılıyor (${plan.size} uydu)...
+"
+        }
+        val sv = ScrollView(this).apply { addView(tvLog) }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("🛰️ Çoklu Uydu Tarama")
+            .setView(sv)
+            .setNegativeButton("Kapat", null)
+            .show()
+
+        Thread {
+            val allFound = mutableListOf<Channel>()
+            val seen = HashSet<String>()
+            for ((sat, port, _) in plan) {
+                val found = driver.scanSatellite(sat.name, sat.tps, sat.lnbLow, sat.lnbHigh, port, 30) { msg ->
+                    uiHandler.post {
+                        tvLog.append("$msg
+")
+                        sv.post { sv.fullScroll(View.FOCUS_DOWN) }
+                    }
+                }
+                for (s in found) {
+                    val key = "${sat.name}_${s.freq}_${s.sid}"
+                    if (seen.add(key)) {
+                        allFound.add(Channel(allFound.size + 1, s.name, s.freq, s.pol, s.sr, s.sid, s.tag, "", sat.name, port))
+                    }
+                }
+            }
+            uiHandler.post {
+                if (allFound.isNotEmpty()) {
+                    channels.clear()
+                    channels.addAll(allFound)
+                    currentIdx = 0
+                    saveMemory()
+                    refreshVisibleList()
+                    adapter.notifyDataSetChanged()
+                    dlg.setTitle("✓ Tarama Bitti (${channels.size} Kanal)")
+                    tuneChannel(0)
+                }
+            }
+        }.start()
+    }
+
+    private fun exportSyncJsonString(): String {
+        val arr = JSONArray()
+        channels.forEach { c ->
+            arr.put(JSONObject().apply {
+                put("num", c.num); put("name", c.name); put("freq", c.freq)
+                put("pol", c.pol); put("sr", c.sr); put("sid", c.sid)
+                put("tag", c.tag); put("fav", c.fav); put("sat", c.sat); put("diseqc", c.diseqc)
+            })
+        }
+        return JSONObject().apply {
+            put("version", 1)
+            put("source", "HazoTV-Android")
+            put("channels", arr)
+        }.toString(2)
+    }
+
+    private fun importSyncJsonString(raw: String): Int {
+        val trimmed = raw.trim()
+        val arr = if (trimmed.startsWith("[")) JSONArray(trimmed) else JSONObject(trimmed).getJSONArray("channels")
+        if (arr.length() == 0) return 0
+        val imported = mutableListOf<Channel>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            imported.add(Channel(
+                o.optInt("num", i + 1),
+                o.getString("name"),
+                o.getInt("freq"),
+                o.getString("pol"),
+                o.getInt("sr"),
+                o.getInt("sid"),
+                o.optString("tag", "HD"),
+                o.optString("fav", ""),
+                o.optString("sat", "Türksat 4A/5B/6A"),
+                o.optInt("diseqc", 0)
+            ))
+        }
+        channels.clear()
+        channels.addAll(imported)
+        currentIdx = 0
+        saveMemory()
+        refreshVisibleList()
+        adapter.notifyDataSetChanged()
+        return imported.size
+    }
+
+    private fun getLocalIpAddress(): String {
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                        return addr.hostAddress ?: ""
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return "127.0.0.1"
+    }
+
+    private fun startSyncServer(): String {
+        if (!syncServerRunning) {
+            syncServerRunning = true
+            Thread {
+                try {
+                    val ss = ServerSocket(18420)
+                    syncServer = ss
+                    while (syncServerRunning) {
+                        val sock = ss.accept()
+                        Thread {
+                            try {
+                                val body = exportSyncJsonString().toByteArray(Charsets.UTF_8)
+                                val out = sock.getOutputStream()
+                                val hdr = "HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: ${body.size}
+Connection: close
+
+"
+                                out.write(hdr.toByteArray(Charsets.US_ASCII))
+                                out.write(body)
+                                out.flush()
+                            } catch (_: Exception) {
+                            } finally {
+                                try { sock.close() } catch (_: Exception) {}
+                            }
+                        }.start()
+                    }
+                } catch (_: Exception) {}
+            }.start()
+        }
+        return "${getLocalIpAddress()}:18420"
+    }
+
+    private fun stopSyncServer() {
+        syncServerRunning = false
+        try { syncServer?.close() } catch (_: Exception) {}
+        syncServer = null
+    }
+
+    private fun showSyncDialog() {
+        val opts = arrayOf(
+            "🌐 PC'den Wi-Fi ile Al (PC IP Gir)",
+            "📡 Telefondan PC'ye Paylaş (Wi-Fi Sunucu)",
+            "📤 Dosyaya Kaydet (HazoTV_Kanallar.json)",
+            "📥 Dosyadan Yükle (HazoTV_Kanallar.json)",
+            "📋 Listeyi Panoya Kopyala",
+            "📋 Panodan Listeyi Yükle"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("🔄 PC ↔ Telefon Kanal Senkronizasyonu")
+            .setItems(opts) { _, w ->
+                when (w) {
+                    0 -> {
+                        val et = EditText(this).apply { hint = "PC IP (örn: 192.168.1.35)" }
+                        AlertDialog.Builder(this)
+                            .setTitle("PC IP Adresini Girin")
+                            .setMessage("PC'deki Hazo TV uygulamasında 'Telefon Senkron' açıldığında görünen IP adresini yazın:")
+                            .setView(et)
+                            .setPositiveButton("Çek") { _, _ ->
+                                val ip = et.text.toString().trim().removePrefix("http://").substringBefore(":")
+                                if (ip.isEmpty()) return@setPositiveButton
+                                Thread {
+                                    try {
+                                        val conn = URL("http://$ip:18420/channels.json").openConnection() as HttpURLConnection
+                                        conn.connectTimeout = 4000
+                                        conn.readTimeout = 5000
+                                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                                        uiHandler.post {
+                                            val n = importSyncJsonString(body)
+                                            Toast.makeText(this, "PC'den $n kanal alındı!", Toast.LENGTH_LONG).show()
+                                        }
+                                    } catch (e: Exception) {
+                                        uiHandler.post {
+                                            Toast.makeText(this, "Bağlantı hatası: ${e.message}", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }.start()
+                            }
+                            .setNegativeButton("İptal", null)
+                            .show()
+                    }
+                    1 -> {
+                        val addr = startSyncServer()
+                        AlertDialog.Builder(this)
+                            .setTitle("📡 Telefon Paylaşımı Açık")
+                            .setMessage("PC'deki Hazo TV -> Ayarlar -> Telefon Senkron bölümüne şu adresi yazın:
+
+$addr
+
+(Aynı Wi-Fi ağında olmalısınız)")
+                            .setPositiveButton("Tamam", null)
+                            .setNeutralButton("Durdur") { _, _ -> stopSyncServer() }
+                            .show()
+                    }
+                    2 -> {
+                        try {
+                            val dir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir
+                            val f = File(dir, "HazoTV_Kanallar.json")
+                            f.writeText(exportSyncJsonString(), Charsets.UTF_8)
+                            Toast.makeText(this, "Kaydedildi: ${f.absolutePath}", Toast.LENGTH_LONG).show()
+                        } catch (e: Exception) {
+                            Toast.makeText(this, "Kayıt hatası: ${e.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    3 -> {
+                        try {
+                            val dir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir
+                            val f = File(dir, "HazoTV_Kanallar.json")
+                            if (!f.exists()) {
+                                Toast.makeText(this, "Dosya bulunamadı: ${f.name}", Toast.LENGTH_LONG).show()
+                            } else {
+                                val n = importSyncJsonString(f.readText(Charsets.UTF_8))
+                                Toast.makeText(this, "$n kanal yüklendi!", Toast.LENGTH_SHORT).show()
+                            }
+                        } catch (e: Exception) {
+                            Toast.makeText(this, "Okuma hatası: ${e.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    4 -> {
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("HazoTV Kanallar", exportSyncJsonString()))
+                        Toast.makeText(this, "${channels.size} kanal panoya kopyalandı", Toast.LENGTH_SHORT).show()
+                    }
+                    5 -> {
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = cm.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
+                        try {
+                            val n = importSyncJsonString(clip)
+                            Toast.makeText(this, "Panodan $n kanal yüklendi!", Toast.LENGTH_SHORT).show()
+                        } catch (_: Exception) {
+                            Toast.makeText(this, "Panoda geçerli Hazo TV JSON listesi yok", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Kapat", null)
+            .show()
     }
 
     inner class ChannelAdapter : RecyclerView.Adapter<ChannelAdapter.VH>() {
@@ -980,7 +1516,8 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val ch = visibleChannels[position]
             val active = (channels.getOrNull(currentIdx)?.sid == ch.sid && channels.getOrNull(currentIdx)?.num == ch.num)
-            holder.tv.text = "%s%04d   %s   [%s]".format(if (active) "▶ " else "", ch.num, ch.name, ch.tag)
+            val favMark = if (ch.fav.isNotEmpty()) "★ " else ""
+            holder.tv.text = "%s%s%04d   %s   [%s]".format(if (active) "▶ " else "", favMark, ch.num, ch.name, ch.tag)
             holder.tv.setOnClickListener {
                 val realIdx = channels.indexOfFirst { it.num == ch.num && it.sid == ch.sid }
                 if (realIdx >= 0) tuneChannel(realIdx)
@@ -988,7 +1525,7 @@ class MainActivity : AppCompatActivity() {
             }
             holder.tv.setOnLongClickListener {
                 val realIdx = channels.indexOfFirst { it.num == ch.num && it.sid == ch.sid }
-                if (realIdx >= 0) showJumpSlotDialog(realIdx)
+                if (realIdx >= 0) showChannelQuickActions(realIdx)
                 true
             }
         }

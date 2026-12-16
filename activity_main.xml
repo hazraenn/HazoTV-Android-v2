@@ -261,7 +261,38 @@
                     android:padding="0dp"
                     android:focusable="true"
                     android:clickable="true" />
+
+                <Button
+                    android:id="@+id/btnFilterFav"
+                    android:layout_margin="1.5dp"
+                    android:layout_width="0dp"
+                    android:layout_height="24dp"
+                    android:layout_weight="1.15"
+                    android:text="★ Fav"
+                    android:textSize="8.5sp"
+                    android:textColor="#0F172A"
+                    android:background="@android:color/transparent"
+                    android:padding="0dp"
+                    android:focusable="true"
+                    android:clickable="true" />
             </LinearLayout>
+
+            <EditText
+                android:id="@+id/etSearchChannel"
+                android:layout_width="match_parent"
+                android:layout_height="28dp"
+                android:layout_marginBottom="4dp"
+                android:hint="🔍 Kanal ara..."
+                android:textColor="#0F172A"
+                android:textColorHint="#475569"
+                android:textSize="10sp"
+                android:singleLine="true"
+                android:imeOptions="actionSearch"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="2dp"
+                android:background="#4DF8FAFC" />
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/rvChannels"
@@ -463,6 +494,66 @@
                         android:layout_height="32dp"
                         android:layout_marginBottom="3dp"
                         android:text="📋 Kanal Sıralama"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
+                        android:id="@+id/btnSetHazoList"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="⭐ HAZO Kanal Listesi"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
+                        android:id="@+id/btnSetMultiSat"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="🛰️ Çoklu Uydu Tarama"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
+                        android:id="@+id/btnSetSync"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="🔄 PC ↔ Telefon Senkron"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
+                        android:id="@+id/btnSetSleep"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="⏱ Uyku Zamanlayıcısı: Kapalı"
                         android:textSize="10sp"
                         android:gravity="start|center_vertical"
                         android:paddingStart="10dp"
