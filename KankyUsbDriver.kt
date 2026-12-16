@@ -10,6 +10,9 @@ import android.os.Build
 import android.os.Process
 import org.json.JSONObject
 import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -92,6 +95,39 @@ class KankyUsbDriver(private val context: Context) {
     private val filterLock = Any()
 
     @Volatile var rawPacketCallback: ((ByteArray) -> Unit)? = null
+    @Volatile var isRecording = false
+    private var recOut: BufferedOutputStream? = null
+    private val recLock = Any()
+    private val eitNow = ConcurrentHashMap<Int, String>()
+    private val eitNext = ConcurrentHashMap<Int, String>()
+    private val eitReader = EitReader(eitNow, eitNext)
+
+    fun getEpgForSid(sid: Int): Pair<String, String> {
+        return Pair(eitNow[sid] ?: "", eitNext[sid] ?: "")
+    }
+
+    fun startRecording(file: File): Boolean {
+        synchronized(recLock) {
+            return try {
+                recOut?.close()
+                recOut = BufferedOutputStream(FileOutputStream(file), 65536)
+                isRecording = true
+                true
+            } catch (_: Exception) {
+                isRecording = false
+                false
+            }
+        }
+    }
+
+    fun stopRecording() {
+        synchronized(recLock) {
+            isRecording = false
+            try { recOut?.flush() } catch (_: Exception) {}
+            try { recOut?.close() } catch (_: Exception) {}
+            recOut = null
+        }
+    }
 
     fun setTargetSid(sid: Int) {
         synchronized(filterLock) {
@@ -570,6 +606,9 @@ class KankyUsbDriver(private val context: Context) {
                     }
 
                     val pid = ((acc[pos + 1].toInt() and 0x1F) shl 8) or (acc[pos + 2].toInt() and 0xFF)
+                    if (pid == 0x0012 && (acc[pos + 1].toInt() and 0x40) != 0) {
+                        eitReader.feedPacket(acc, pos)
+                    }
                     val pktToSend = filterPacket(acc, pos, pid)
                     if (pktToSend != null) {
                         System.arraycopy(pktToSend, 0, outBatch, outLen, TS_PACKET_SIZE)
@@ -593,6 +632,11 @@ class KankyUsbDriver(private val context: Context) {
     }
 
     private fun flushToHttp(data: ByteArray, len: Int) {
+        if (isRecording) {
+            synchronized(recLock) {
+                try { recOut?.write(data, 0, len) } catch (_: Exception) {}
+            }
+        }
         synchronized(outLock) {
             val out = clientOut ?: return
             try {
@@ -831,6 +875,7 @@ class KankyUsbDriver(private val context: Context) {
     }
 
     fun close() {
+        stopRecording()
         streaming = false
         connected = false
         demodReady = false
@@ -1085,6 +1130,50 @@ class KankyUsbDriver(private val context: Context) {
                 i = end
             }
             return out
+        }
+    }
+
+    private class EitReader(
+        private val nowMap: ConcurrentHashMap<Int, String>,
+        private val nextMap: ConcurrentHashMap<Int, String>
+    ) {
+        private val iso = Charset.forName("ISO-8859-9")
+        fun feedPacket(acc: ByteArray, pos: Int) {
+            val afc = (acc[pos + 3].toInt() shr 4) and 3
+            var p = pos + 4
+            if (afc == 3) p += 1 + (acc[pos + 4].toInt() and 0xFF)
+            if (p >= pos + TS_PACKET_SIZE - 1) return
+            val ptr = acc[p].toInt() and 0xFF
+            val s = p + 1 + ptr
+            if (s + 16 >= pos + TS_PACKET_SIZE) return
+            val tid = acc[s].toInt() and 0xFF
+            if (tid != 0x4E) return
+            val slen = 3 + (((acc[s + 1].toInt() and 0x0F) shl 8) or (acc[s + 2].toInt() and 0xFF))
+            val sid = ((acc[s + 3].toInt() and 0xFF) shl 8) or (acc[s + 4].toInt() and 0xFF)
+            val secNum = acc[s + 6].toInt() and 0xFF
+            val end = min(pos + TS_PACKET_SIZE, s + slen - 4)
+            var i = s + 14
+            if (i + 12 > end) return
+            val descLoopLen = ((acc[i + 10].toInt() and 0x0F) shl 8) or (acc[i + 11].toInt() and 0xFF)
+            var j = i + 12
+            val dend = min(end, j + descLoopLen)
+            while (j + 2 <= dend) {
+                val tag = acc[j].toInt() and 0xFF
+                val tlen = acc[j + 1].toInt() and 0xFF
+                if (tag == 0x4D && j + 6 <= dend) {
+                    val nameLen = acc[j + 5].toInt() and 0xFF
+                    if (nameLen > 0 && j + 6 + nameLen <= dend) {
+                        val raw = acc.copyOfRange(j + 6, j + 6 + nameLen)
+                        val start = if (raw.isNotEmpty() && (raw[0].toInt() and 0xFF) < 0x20) 1 else 0
+                        val title = String(raw, start, raw.size - start, iso).trim()
+                        if (title.isNotEmpty()) {
+                            if (secNum == 0) nowMap[sid] = title else if (secNum == 1) nextMap[sid] = title
+                        }
+                        break
+                    }
+                }
+                j += 2 + tlen
+            }
         }
     }
 }

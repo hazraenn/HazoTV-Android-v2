@@ -56,6 +56,18 @@
                 android:textColor="#1E293B"
                 android:textSize="10sp"
                 android:maxLines="1" />
+
+            <TextView
+                android:id="@+id/tvEpgInfo"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text=""
+                android:textColor="#0F172A"
+                android:textSize="9.5sp"
+                android:textStyle="bold"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:visibility="gone" />
         </LinearLayout>
 
         <LinearLayout
@@ -354,6 +366,66 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
+
+                    <Button
+                        android:id="@+id/btnSetAudioSub"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="🔊 Ses Dili &amp; Altyazı"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
+                        android:id="@+id/btnSetRec"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="⏺ Kayıt Başlat (PVR)"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
+                        android:id="@+id/btnSetTimeshift"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="⏯ Duraklat / ⏪ 10sn Geri"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
+                        android:id="@+id/btnSetPip"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="🖼 PiP Pencere: Kapalı"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
 
                     <Button
                         android:id="@+id/btnSetTkgs"

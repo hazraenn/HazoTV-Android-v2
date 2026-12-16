@@ -2,6 +2,15 @@ package com.hazotv.app
 
 import android.app.AlertDialog
 import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.os.Environment
+import android.util.Rational
+import androidx.media3.common.C
+import androidx.media3.common.TrackSelectionOverride
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import android.app.UiModeManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -74,6 +83,8 @@ class MainActivity : AppCompatActivity() {
     private var lnbLow = 9750
     private var lnbHigh = 10600
     private var diseqcPort = 0
+    private var pipEnabled = false
+    private var activeRecFile: File? = null
     @Volatile private var tuneSeq = 0
     private var deviceKind = DeviceKind.PHONE
 
@@ -88,6 +99,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvChNum: TextView
     private lateinit var tvChName: TextView
     private lateinit var tvTpInfo: TextView
+    private lateinit var tvEpgInfo: TextView
     private lateinit var tvStrengthLbl: TextView
     private lateinit var tvQualityLbl: TextView
     private lateinit var pbStrength: ProgressBar
@@ -98,6 +110,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gestureDetector: GestureDetector
     private val uiHandler = Handler(Looper.getMainLooper())
     private val hideBannerRun = Runnable { infoBanner.visibility = View.GONE }
+    private val epgRefreshRun = object : Runnable {
+        override fun run() {
+            updateEpgUi()
+            uiHandler.postDelayed(this, 3000)
+        }
+    }
 
     private val ACTION_USB_PERM = "com.hazotv.app.USB_PERMISSION"
     private val usbReceiver = object : BroadcastReceiver() {
@@ -146,6 +164,7 @@ class MainActivity : AppCompatActivity() {
         tvChNum = findViewById(R.id.tvChNum)
         tvChName = findViewById(R.id.tvChName)
         tvTpInfo = findViewById(R.id.tvTpInfo)
+        tvEpgInfo = findViewById(R.id.tvEpgInfo)
         tvStrengthLbl = findViewById(R.id.tvStrengthLbl)
         tvQualityLbl = findViewById(R.id.tvQualityLbl)
         pbStrength = findViewById(R.id.pbStrength)
@@ -160,7 +179,8 @@ class MainActivity : AppCompatActivity() {
         for (bid in intArrayOf(
             R.id.btnCloseList, R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k,
             R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu,
-            R.id.btnBackToChannels, R.id.btnSetTkgs, R.id.btnSetScan, R.id.btnSetSort,
+            R.id.btnBackToChannels, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetPip,
+            R.id.btnSetTkgs, R.id.btnSetScan, R.id.btnSetSort,
             R.id.btnSetAntenna, R.id.btnSetReset, R.id.btnSetReconnect, R.id.btnSetDiag
         )) {
             findViewById<Button>(bid).apply {
@@ -181,6 +201,18 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnListJump).setOnClickListener { showJumpSlotDialog(currentIdx) }
         findViewById<Button>(R.id.btnListMenu).setOnClickListener { showSettingsTab() }
         findViewById<Button>(R.id.btnBackToChannels).setOnClickListener { showChannelsTab() }
+        findViewById<Button>(R.id.btnSetAudioSub).setOnClickListener { showAudioSubtitleDialog() }
+        findViewById<Button>(R.id.btnSetRec).setOnClickListener { toggleRecording() }
+        findViewById<Button>(R.id.btnSetTimeshift).setOnClickListener { showTimeshiftDialog() }
+        findViewById<Button>(R.id.btnSetPip).apply {
+            text = if (pipEnabled) "🖼 PiP Pencere: Açık" else "🖼 PiP Pencere: Kapalı"
+            setOnClickListener {
+                pipEnabled = !pipEnabled
+                saveMemory()
+                text = if (pipEnabled) "🖼 PiP Pencere: Açık" else "🖼 PiP Pencere: Kapalı"
+                Toast.makeText(this@MainActivity, if (pipEnabled) "PiP açıldı" else "PiP kapatıldı", Toast.LENGTH_SHORT).show()
+            }
+        }
         findViewById<Button>(R.id.btnSetTkgs).setOnClickListener { startTkgsDialog() }
         findViewById<Button>(R.id.btnSetScan).setOnClickListener { startScanDialog() }
         findViewById<Button>(R.id.btnSetSort).setOnClickListener { openSortManagerDialog() }
@@ -219,7 +251,8 @@ class MainActivity : AppCompatActivity() {
 
         val pv = findViewById<PlayerView>(R.id.playerView)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(800, 3500, 200, 450)
+            .setBufferDurationsMs(800, 4500, 200, 450)
+            .setBackBuffer(60000, true)
             .build()
         player = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
@@ -266,6 +299,7 @@ class MainActivity : AppCompatActivity() {
         tryConnectUsb()
         updateBannerText(channels[currentIdx])
         showBannerBriefly()
+        uiHandler.postDelayed(epgRefreshRun, 2500)
     }
 
     private fun hideSystemBars() {
@@ -422,6 +456,7 @@ class MainActivity : AppCompatActivity() {
         lnbLow = prefs.getInt("lnb_low", 9750)
         lnbHigh = prefs.getInt("lnb_high", 10600)
         diseqcPort = prefs.getInt("diseqc", 0)
+        pipEnabled = prefs.getBoolean("pip_enabled", false)
         val savedJson = prefs.getString("channels_json", null)
         if (!savedJson.isNullOrEmpty()) {
             try {
@@ -451,6 +486,7 @@ class MainActivity : AppCompatActivity() {
             .putInt("lnb_low", lnbLow)
             .putInt("lnb_high", lnbHigh)
             .putInt("diseqc", diseqcPort)
+            .putBoolean("pip_enabled", pipEnabled)
             .putString("channels_json", arr.toString())
             .apply()
     }
@@ -714,6 +750,7 @@ class MainActivity : AppCompatActivity() {
         tvChNum.text = "%04d".format(ch.num)
         tvChName.text = "${ch.name}  [${ch.tag}]"
         tvTpInfo.text = "Türksat 4A/5B/6A 42.0°E • ${ch.freq} MHz ${ch.pol} • SR ${ch.sr}"
+        updateEpgUi()
     }
 
     private fun tuneChannel(idx: Int) {
@@ -762,7 +799,143 @@ class MainActivity : AppCompatActivity() {
         uiHandler.postDelayed(hideBannerRun, 4500)
     }
 
+
+    private fun updateEpgUi() {
+        val ch = channels.getOrNull(currentIdx) ?: return
+        val (nowT, nextT) = driver.getEpgForSid(ch.sid)
+        if (nowT.isEmpty() && nextT.isEmpty()) {
+            tvEpgInfo.visibility = View.GONE
+        } else {
+            val txt = buildString {
+                if (nowT.isNotEmpty()) append("Şimdi: $nowT")
+                if (nextT.isNotEmpty()) {
+                    if (isNotEmpty()) append("  •  ")
+                    append("Sonra: $nextT")
+                }
+            }
+            tvEpgInfo.text = txt
+            tvEpgInfo.visibility = View.VISIBLE
+        }
+    }
+
+    private fun showAudioSubtitleDialog() {
+        val p = player ?: return
+        val tracks = p.currentTracks
+        val items = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        for (g in tracks.groups) {
+            if (g.type == C.TRACK_TYPE_AUDIO) {
+                for (i in 0 until g.length) {
+                    val fmt = g.getTrackFormat(i)
+                    val lang = fmt.language ?: "Varsayılan"
+                    val mark = if (g.isTrackSelected(i)) "✓ " else ""
+                    items.add("${mark}🔊 Ses: $lang (${fmt.label ?: fmt.sampleMimeType ?: ""})")
+                    actions.add {
+                        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                            .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+                            .build()
+                    }
+                }
+            } else if (g.type == C.TRACK_TYPE_TEXT) {
+                for (i in 0 until g.length) {
+                    val fmt = g.getTrackFormat(i)
+                    val lang = fmt.language ?: "Altyazı"
+                    val mark = if (g.isTrackSelected(i)) "✓ " else ""
+                    items.add("${mark}💬 Altyazı: $lang")
+                    actions.add {
+                        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+                            .build()
+                    }
+                }
+            }
+        }
+        items.add("🚫 Altyazıyı Kapat")
+        actions.add {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🔊 Ses Dili & Altyazı")
+            .setItems(items.toTypedArray()) { _, w -> actions[w]() }
+            .setNegativeButton("Kapat", null)
+            .show()
+    }
+
+    private fun toggleRecording() {
+        val btn = findViewById<Button>(R.id.btnSetRec)
+        if (driver.isRecording) {
+            driver.stopRecording()
+            btn.text = "⏺ Kayıt Başlat (PVR)"
+            Toast.makeText(this, "Kayıt kaydedildi: ${activeRecFile?.name ?: ""}", Toast.LENGTH_LONG).show()
+            activeRecFile = null
+            return
+        }
+        if (!driver.connected) {
+            Toast.makeText(this, "Önce USB OTG cihazını bağlayın", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ch = channels.getOrNull(currentIdx)
+        val safeName = (ch?.name ?: "HazoTV").replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val dir = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir
+        val outFile = File(dir, "${safeName}_$ts.ts")
+        if (driver.startRecording(outFile)) {
+            activeRecFile = outFile
+            btn.text = "⏹ Kaydı Durdur (KAYITTA)"
+            Toast.makeText(this, "Kayıt başladı: ${outFile.name}", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Kayıt başlatılamadı", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showTimeshiftDialog() {
+        val p = player ?: return
+        val paused = !p.playWhenReady
+        val opts = arrayOf(
+            if (paused) "▶ Yayını Devam Ettir" else "⏸ Yayını Duraklat",
+            "⏪ 10 Saniye Geri Al",
+            "⏩ 10 Saniye İleri / Canlıya Yaklaş"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("⏯ Duraklat & Geri Al (Timeshift)")
+            .setItems(opts) { _, w ->
+                when (w) {
+                    0 -> p.playWhenReady = paused
+                    1 -> p.seekTo((p.currentPosition - 10000L).coerceAtLeast(0L))
+                    2 -> p.seekTo(p.currentPosition + 10000L)
+                }
+            }
+            .setNegativeButton("Kapat", null)
+            .show()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (pipEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            } catch (_: Exception) {}
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode)
+        if (isInPictureInPictureMode) {
+            infoBanner.visibility = View.GONE
+            chListPanel.visibility = View.GONE
+        }
+    }
+
     override fun onDestroy() {
+        uiHandler.removeCallbacks(epgRefreshRun)
         super.onDestroy()
         try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
         player?.release()
