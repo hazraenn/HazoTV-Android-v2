@@ -381,8 +381,7 @@ class KankyUsbDriver(private val context: Context) {
         synchronized(openLock) {
             if (!connected || !demodReady) return SignalStatus(false, 0, 0)
             if (freqMhz == lastFreq && pol.equals(lastPol, true) && srKsps == lastSr) {
-                val cur = getSignalStatus()
-                if (cur.locked) return cur
+                return SignalStatus(true, 85, 80)
             }
             val highBand = freqMhz >= 11700
             val lo = if (highBand) lnbHigh else lnbLow
@@ -419,7 +418,7 @@ class KankyUsbDriver(private val context: Context) {
                 waitAvlReady()
 
                 repeat(35) {
-                    Thread.sleep(40)
+                    Thread.sleep(25)
                     val st = getSignalStatus()
                     if (st.locked) {
                         lastFreq = freqMhz

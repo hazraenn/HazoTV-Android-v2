@@ -2,10 +2,12 @@ package com.hazotv.app
 
 import android.app.AlertDialog
 import android.app.PendingIntent
+import android.app.UiModeManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -15,11 +17,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
+import android.text.TextUtils
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -28,9 +34,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
-import android.text.TextUtils
-import android.view.Gravity
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -43,6 +50,8 @@ import kotlin.math.abs
 class MainActivity : AppCompatActivity() {
 
     data class Channel(var num: Int, val name: String, val freq: Int, val pol: String, val sr: Int, val sid: Int, val tag: String)
+
+    private enum class DeviceKind { PHONE, TABLET, TV }
 
     private val defaultChannels = listOf(
         Channel(1, "TRT 1 HD", 11958, "V", 27500, 10501, "FHD"),
@@ -65,6 +74,8 @@ class MainActivity : AppCompatActivity() {
     private var lnbLow = 9750
     private var lnbHigh = 10600
     private var diseqcPort = 0
+    @Volatile private var tuneSeq = 0
+    private var deviceKind = DeviceKind.PHONE
 
     private lateinit var driver: KankyUsbDriver
     private lateinit var usbManager: UsbManager
@@ -118,7 +129,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_main)
+        hideSystemBars()
+
+        detectDeviceKind()
 
         infoBanner = findViewById(R.id.infoBanner)
         chListPanel = findViewById(R.id.chListPanel)
@@ -132,6 +147,7 @@ class MainActivity : AppCompatActivity() {
         tvUsbStatus = findViewById(R.id.tvUsbStatus)
         rvChannels = findViewById(R.id.rvChannels)
 
+        applyResponsiveLayout()
         loadMemory()
         refreshVisibleList()
 
@@ -154,7 +170,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnListUp).setOnClickListener { moveSelectedChannel(-1) }
         findViewById<Button>(R.id.btnListDown).setOnClickListener { moveSelectedChannel(1) }
-        findViewById<Button>(R.id.btnListJump).setOnClickListener { showJumpSlotDialog() }
+        findViewById<Button>(R.id.btnListJump).setOnClickListener { showJumpSlotDialog(currentIdx) }
         findViewById<Button>(R.id.btnListMenu).setOnClickListener { openSettingsMenu() }
 
         adapter = ChannelAdapter()
@@ -164,7 +180,7 @@ class MainActivity : AppCompatActivity() {
 
         val pv = findViewById<PlayerView>(R.id.playerView)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1200, 5000, 400, 800)
+            .setBufferDurationsMs(800, 3500, 200, 450)
             .build()
         player = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
@@ -213,8 +229,69 @@ class MainActivity : AppCompatActivity() {
         showBannerBriefly()
     }
 
+    private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val ctrl = WindowInsetsControllerCompat(window, window.decorView)
+        ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        ctrl.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    private fun detectDeviceKind() {
+        val uiMode = getSystemService(UI_MODE_SERVICE) as UiModeManager
+        if (uiMode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            deviceKind = DeviceKind.TV
+            return
+        }
+        val swDp = resources.configuration.smallestScreenWidthDp
+        deviceKind = if (swDp >= 600) DeviceKind.TABLET else DeviceKind.PHONE
+    }
+
+    private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun applyResponsiveLayout() {
+        val dm = resources.displayMetrics
+        val panelLp = chListPanel.layoutParams as ViewGroup.MarginLayoutParams
+        val bannerLp = infoBanner.layoutParams as ViewGroup.MarginLayoutParams
+
+        when (deviceKind) {
+            DeviceKind.PHONE -> {
+                val w = (dm.widthPixels * 0.42f).toInt().coerceIn(dp(260f), dp(330f))
+                panelLp.width = w
+                panelLp.setMargins(dp(10f), dp(10f), dp(10f), dp(10f))
+                bannerLp.setMargins(dp(12f), dp(10f), dp(12f), dp(10f))
+                tvChNum.textSize = 22f
+                tvChName.textSize = 15f
+                tvTpInfo.textSize = 11f
+            }
+            DeviceKind.TABLET -> {
+                panelLp.width = dp(340f)
+                panelLp.setMargins(dp(16f), dp(16f), dp(16f), dp(16f))
+                bannerLp.setMargins(dp(18f), dp(16f), dp(18f), dp(16f))
+                tvChNum.textSize = 26f
+                tvChName.textSize = 17f
+                tvTpInfo.textSize = 12f
+            }
+            DeviceKind.TV -> {
+                panelLp.width = dp(380f)
+                panelLp.setMargins(dp(24f), dp(22f), dp(24f), dp(22f))
+                bannerLp.setMargins(dp(28f), dp(22f), dp(28f), dp(22f))
+                tvChNum.textSize = 32f
+                tvChName.textSize = 20f
+                tvTpInfo.textSize = 13f
+            }
+        }
+        chListPanel.layoutParams = panelLp
+        infoBanner.layoutParams = bannerLp
+    }
+
     override fun onResume() {
         super.onResume()
+        hideSystemBars()
         if (!driver.connected && !driver.isOpening) tryConnectUsb()
     }
 
@@ -222,7 +299,7 @@ class MainActivity : AppCompatActivity() {
         fun pill(fillHex: String, strokeHex: String, strokePx: Int): GradientDrawable {
             return GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = 28f
+                cornerRadius = 24f
                 setColor(Color.parseColor(fillHex))
                 setStroke(strokePx, Color.parseColor(strokeHex))
             }
@@ -323,73 +400,134 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
-    private fun moveSelectedChannel(delta: Int) {
-        val target = (currentIdx + delta).coerceIn(0, channels.size - 1)
-        if (target == currentIdx) return
-        val ch = channels.removeAt(currentIdx)
+    private fun moveChannelTo(fromIdx: Int, toIdx: Int) {
+        if (fromIdx !in channels.indices) return
+        val target = toIdx.coerceIn(0, channels.size - 1)
+        if (target == fromIdx) return
+        val ch = channels.removeAt(fromIdx)
         channels.add(target, ch)
         channels.forEachIndexed { idx, item -> item.num = idx + 1 }
         currentIdx = target
         saveMemory()
         refreshVisibleList()
         adapter.notifyDataSetChanged()
+        rvChannels.scrollToPosition(target.coerceIn(0, (visibleChannels.size - 1).coerceAtLeast(0)))
         tvChNum.text = "%04d".format(ch.num)
     }
 
-    private fun showJumpSlotDialog() {
-        if (channels.isEmpty()) return
-        val ch = channels[currentIdx]
+    private fun moveSelectedChannel(delta: Int) {
+        moveChannelTo(currentIdx, currentIdx + delta)
+    }
+
+    private fun showJumpSlotDialog(idx: Int) {
+        if (idx !in channels.indices) return
+        val ch = channels[idx]
         val et = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
             hint = "Yeni sıra (1 - ${channels.size})"
             setText(ch.num.toString())
+            selectAll()
         }
         AlertDialog.Builder(this)
             .setTitle("${ch.name} — Sıra Numarası")
             .setView(et)
             .setPositiveButton("Taşı") { _, _ ->
                 val target = ((et.text.toString().toIntOrNull() ?: ch.num) - 1).coerceIn(0, channels.size - 1)
-                val moved = channels.removeAt(currentIdx)
-                channels.add(target, moved)
-                channels.forEachIndexed { idx, item -> item.num = idx + 1 }
-                currentIdx = target
-                saveMemory()
-                refreshVisibleList()
-                adapter.notifyDataSetChanged()
-                Toast.makeText(this, "${moved.name} -> #${target + 1}", Toast.LENGTH_SHORT).show()
+                moveChannelTo(idx, target)
+                Toast.makeText(this, "${ch.name} -> #${target + 1}", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("İptal", null)
             .show()
     }
 
+    private fun showSwapChannelDialog(idxA: Int) {
+        if (idxA !in channels.indices) return
+        val names = channels.map { "%04d  %s".format(it.num, it.name) }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("${channels[idxA].name} ile Yer Değiştir")
+            .setItems(names) { _, idxB ->
+                if (idxA != idxB) {
+                    val tmp = channels[idxA]
+                    channels[idxA] = channels[idxB]
+                    channels[idxB] = tmp
+                    channels.forEachIndexed { i, c -> c.num = i + 1 }
+                    currentIdx = idxB
+                    saveMemory()
+                    refreshVisibleList()
+                    adapter.notifyDataSetChanged()
+                    Toast.makeText(this, "Kanallar yer değiştirildi", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    private fun openSortManagerDialog() {
+        if (channels.isEmpty()) return
+        val names = channels.map { "%04d  %s  [%s]".format(it.num, it.name, it.tag) }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("📋 Kanal Sıralama — Düzenlenecek Kanalı Seç")
+            .setItems(names) { _, idx ->
+                val ch = channels[idx]
+                val actions = arrayOf(
+                    "⬆ 1. Sıraya Taşı",
+                    "▲ Bir Yukarı Taşı",
+                    "▼ Bir Aşağı Taşı",
+                    "# Sıra Numarasına Taşı",
+                    "⇄ Başka Kanalla Yer Değiştir",
+                    "🗑 Listeden Sil"
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("${ch.num}. ${ch.name}")
+                    .setItems(actions) { _, act ->
+                        when (act) {
+                            0 -> moveChannelTo(idx, 0)
+                            1 -> moveChannelTo(idx, idx - 1)
+                            2 -> moveChannelTo(idx, idx + 1)
+                            3 -> showJumpSlotDialog(idx)
+                            4 -> showSwapChannelDialog(idx)
+                            5 -> {
+                                if (channels.size > 1) {
+                                    channels.removeAt(idx)
+                                    channels.forEachIndexed { i, c -> c.num = i + 1 }
+                                    currentIdx = currentIdx.coerceIn(0, channels.size - 1)
+                                    saveMemory()
+                                    refreshVisibleList()
+                                    adapter.notifyDataSetChanged()
+                                }
+                            }
+                        }
+                    }
+                    .setNegativeButton("Geri", null)
+                    .show()
+            }
+            .setNegativeButton("Kapat", null)
+            .show()
+    }
+
     private fun openSettingsMenu() {
+        val devLabel = when (deviceKind) {
+            DeviceKind.TV -> "Android TV"
+            DeviceKind.TABLET -> "Tablet"
+            DeviceKind.PHONE -> "Telefon"
+        }
         val items = arrayOf(
             "📡 TKGS Kanal Güncelleme (Türksat 42°E)",
             "🔍 Otomatik Uydu / TP Tarama (Türksat)",
+            "📋 Kanal Sıralama Yöneticisi (${channels.size} Kanal)",
             "🛰️ Anten & DiSEqC Ayarları ($lnbLow / $lnbHigh)",
-            "📋 Seçili Kanalı 1. Sıraya Taşı",
             "🔄 Varsayılan Kanal Listesine Dön",
             "🔌 USB OTG Yeniden Bağlan",
-            "🔧 USB OTG Tanılama (Ayrıntılı)"
+            "🔧 USB OTG Tanılama ($devLabel)"
         )
         AlertDialog.Builder(this)
-            .setTitle("Hazo TV — Menü & Ayarlar")
+            .setTitle("Hazo TV — Menü & Ayarlar ($devLabel)")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> startTkgsDialog()
                     1 -> startScanDialog()
-                    2 -> showAntennaDialog()
-                    3 -> {
-                        if (currentIdx > 0) {
-                            val ch = channels.removeAt(currentIdx)
-                            channels.add(0, ch)
-                            channels.forEachIndexed { i, c -> c.num = i + 1 }
-                            currentIdx = 0
-                            saveMemory()
-                            refreshVisibleList()
-                            adapter.notifyDataSetChanged()
-                            Toast.makeText(this, "${ch.name} 1. sıraya taşındı", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    2 -> openSortManagerDialog()
+                    3 -> showAntennaDialog()
                     4 -> {
                         channels.clear()
                         channels.addAll(defaultChannels.map { it.copy() })
@@ -404,7 +542,7 @@ class MainActivity : AppCompatActivity() {
                         tryConnectUsb()
                     }
                     6 -> AlertDialog.Builder(this)
-                        .setTitle("USB OTG Tanılama")
+                        .setTitle("USB OTG Tanılama ($devLabel)")
                         .setMessage(driver.getDiagnostics(usbManager))
                         .setPositiveButton("Yeniden Dene") { _, _ -> driver.close(); tryConnectUsb() }
                         .setNegativeButton("Kapat", null)
@@ -555,16 +693,19 @@ class MainActivity : AppCompatActivity() {
         if (chListPanel.visibility != View.VISIBLE) showBannerBriefly()
 
         if (driver.connected) {
+            val mySeq = ++tuneSeq
             Thread {
                 driver.setTargetSid(ch.sid)
                 val st = driver.tuneTransponder(ch.freq, ch.pol, ch.sr, lnbLow, lnbHigh, diseqcPort)
+                if (mySeq != tuneSeq) return@Thread
                 uiHandler.post {
+                    if (mySeq != tuneSeq) return@post
                     tvStrengthLbl.text = "Sinyal %${st.strengthPct}"
                     tvQualityLbl.text = "Kalite %${st.qualityPct}"
                     pbStrength.progress = st.strengthPct
                     pbQuality.progress = st.qualityPct
                     player?.apply {
-                        setMediaItem(MediaItem.fromUri("http://127.0.0.1:12346/live.ts?sid=${ch.sid}&t=${System.currentTimeMillis()}"))
+                        setMediaItem(MediaItem.fromUri("http://127.0.0.1:12346/live.ts?sid=${ch.sid}&t=$mySeq"))
                         prepare()
                         playWhenReady = true
                     }
@@ -576,6 +717,7 @@ class MainActivity : AppCompatActivity() {
     private fun openChList() {
         infoBanner.visibility = View.GONE
         chListPanel.visibility = View.VISIBLE
+        adapter.notifyDataSetChanged()
         rvChannels.requestFocus()
     }
     private fun closeChList() { chListPanel.visibility = View.GONE }
@@ -584,7 +726,7 @@ class MainActivity : AppCompatActivity() {
         if (chListPanel.visibility == View.VISIBLE) return
         infoBanner.visibility = View.VISIBLE
         uiHandler.removeCallbacks(hideBannerRun)
-        uiHandler.postDelayed(hideBannerRun, 5000)
+        uiHandler.postDelayed(hideBannerRun, 4500)
     }
 
     override fun onDestroy() {
@@ -597,19 +739,27 @@ class MainActivity : AppCompatActivity() {
     inner class ChannelAdapter : RecyclerView.Adapter<ChannelAdapter.VH>() {
         inner class VH(val tv: TextView) : RecyclerView.ViewHolder(tv)
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-            val d = parent.context.resources.displayMetrics.density
-            val hPx = (46 * d).toInt()
-            val mPx = (3 * d).toInt()
-            val pH = (12 * d).toInt()
+            val rowH = when (deviceKind) {
+                DeviceKind.PHONE -> dp(40f)
+                DeviceKind.TABLET -> dp(46f)
+                DeviceKind.TV -> dp(52f)
+            }
+            val txtSp = when (deviceKind) {
+                DeviceKind.PHONE -> 12.5f
+                DeviceKind.TABLET -> 14f
+                DeviceKind.TV -> 16f
+            }
+            val mPx = dp(3f)
+            val pH = dp(12f)
             val tv = TextView(parent.context).apply {
-                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, hPx).apply {
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, rowH).apply {
                     setMargins(0, mPx, 0, mPx)
                 }
                 setPadding(pH, 0, pH, 0)
                 gravity = Gravity.CENTER_VERTICAL
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                textSize = 13.5f
+                textSize = txtSp
                 setTextColor(Color.parseColor("#0F172A"))
                 background = makeGlassSelector()
                 isFocusable = true
@@ -629,6 +779,11 @@ class MainActivity : AppCompatActivity() {
                 val realIdx = channels.indexOfFirst { it.num == ch.num && it.sid == ch.sid }
                 if (realIdx >= 0) tuneChannel(realIdx)
                 closeChList()
+            }
+            holder.tv.setOnLongClickListener {
+                val realIdx = channels.indexOfFirst { it.num == ch.num && it.sid == ch.sid }
+                if (realIdx >= 0) showJumpSlotDialog(realIdx)
+                true
             }
         }
     }
