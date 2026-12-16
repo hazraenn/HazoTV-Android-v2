@@ -82,6 +82,9 @@ class MainActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
     private lateinit var infoBanner: LinearLayout
     private lateinit var chListPanel: LinearLayout
+    private lateinit var channelsContainer: LinearLayout
+    private lateinit var settingsContainer: LinearLayout
+    private lateinit var tvPanelTitle: TextView
     private lateinit var tvChNum: TextView
     private lateinit var tvChName: TextView
     private lateinit var tvTpInfo: TextView
@@ -137,6 +140,9 @@ class MainActivity : AppCompatActivity() {
 
         infoBanner = findViewById(R.id.infoBanner)
         chListPanel = findViewById(R.id.chListPanel)
+        channelsContainer = findViewById(R.id.channelsContainer)
+        settingsContainer = findViewById(R.id.settingsContainer)
+        tvPanelTitle = findViewById(R.id.tvPanelTitle)
         tvChNum = findViewById(R.id.tvChNum)
         tvChName = findViewById(R.id.tvChName)
         tvTpInfo = findViewById(R.id.tvTpInfo)
@@ -153,7 +159,9 @@ class MainActivity : AppCompatActivity() {
 
         for (bid in intArrayOf(
             R.id.btnCloseList, R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k,
-            R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu
+            R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu,
+            R.id.btnBackToChannels, R.id.btnSetTkgs, R.id.btnSetScan, R.id.btnSetSort,
+            R.id.btnSetAntenna, R.id.btnSetReset, R.id.btnSetReconnect, R.id.btnSetDiag
         )) {
             findViewById<Button>(bid).apply {
                 background = makeGlassSelector()
@@ -171,7 +179,38 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnListUp).setOnClickListener { moveSelectedChannel(-1) }
         findViewById<Button>(R.id.btnListDown).setOnClickListener { moveSelectedChannel(1) }
         findViewById<Button>(R.id.btnListJump).setOnClickListener { showJumpSlotDialog(currentIdx) }
-        findViewById<Button>(R.id.btnListMenu).setOnClickListener { openSettingsMenu() }
+        findViewById<Button>(R.id.btnListMenu).setOnClickListener { showSettingsTab() }
+        findViewById<Button>(R.id.btnBackToChannels).setOnClickListener { showChannelsTab() }
+        findViewById<Button>(R.id.btnSetTkgs).setOnClickListener { startTkgsDialog() }
+        findViewById<Button>(R.id.btnSetScan).setOnClickListener { startScanDialog() }
+        findViewById<Button>(R.id.btnSetSort).setOnClickListener { openSortManagerDialog() }
+        findViewById<Button>(R.id.btnSetAntenna).setOnClickListener { showAntennaDialog() }
+        findViewById<Button>(R.id.btnSetReset).setOnClickListener {
+            channels.clear()
+            channels.addAll(defaultChannels.map { it.copy() })
+            currentIdx = 0
+            saveMemory()
+            refreshVisibleList()
+            adapter.notifyDataSetChanged()
+            Toast.makeText(this, "Varsayılan liste yüklendi", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<Button>(R.id.btnSetReconnect).setOnClickListener {
+            driver.close()
+            tryConnectUsb()
+        }
+        findViewById<Button>(R.id.btnSetDiag).setOnClickListener {
+            val devLabel = when (deviceKind) {
+                DeviceKind.TV -> "Android TV"
+                DeviceKind.TABLET -> "Tablet"
+                DeviceKind.PHONE -> "Telefon"
+            }
+            AlertDialog.Builder(this)
+                .setTitle("USB OTG Tanılama ($devLabel)")
+                .setMessage(driver.getDiagnostics(usbManager))
+                .setPositiveButton("Yeniden Dene") { _, _ -> driver.close(); tryConnectUsb() }
+                .setNegativeButton("Kapat", null)
+                .show()
+        }
 
         adapter = ChannelAdapter()
         rvChannels.layoutManager = LinearLayoutManager(this)
@@ -260,26 +299,26 @@ class MainActivity : AppCompatActivity() {
 
         when (deviceKind) {
             DeviceKind.PHONE -> {
-                val w = (dm.widthPixels * 0.34f).toInt().coerceIn(dp(215f), dp(260f))
+                val w = (dm.widthPixels * 0.29f).toInt().coerceIn(dp(185f), dp(225f))
                 panelLp.width = w
-                panelLp.setMargins(dp(8f), dp(8f), dp(8f), dp(8f))
-                chListPanel.setPadding(dp(8f), dp(8f), dp(8f), dp(6f))
-                bannerLp.setMargins(dp(16f), dp(8f), dp(16f), dp(8f))
-                infoBanner.setPadding(dp(10f), dp(6f), dp(12f), dp(6f))
-                tvChNum.textSize = 17f
-                tvChNum.setPadding(0, 0, dp(10f), 0)
-                tvChName.textSize = 13f
-                tvTpInfo.textSize = 10f
-                tvStrengthLbl.textSize = 9.5f
-                tvQualityLbl.textSize = 9.5f
-                tvUsbStatus.textSize = 9.5f
+                panelLp.setMargins(dp(8f), dp(6f), dp(8f), dp(6f))
+                chListPanel.setPadding(dp(7f), dp(6f), dp(7f), dp(5f))
+                bannerLp.setMargins(dp(14f), dp(6f), dp(14f), dp(6f))
+                infoBanner.setPadding(dp(8f), dp(4f), dp(10f), dp(4f))
+                tvChNum.textSize = 14.5f
+                tvChNum.setPadding(0, 0, dp(8f), 0)
+                tvChName.textSize = 11.5f
+                tvTpInfo.textSize = 8.5f
+                tvStrengthLbl.textSize = 8.5f
+                tvQualityLbl.textSize = 8.5f
+                tvUsbStatus.textSize = 8.5f
                 for (bid in intArrayOf(
                     R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k,
                     R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu
                 )) {
                     findViewById<Button>(bid).apply {
-                        layoutParams.height = dp(27f)
-                        textSize = 9.5f
+                        layoutParams.height = dp(23f)
+                        textSize = 8.5f
                         setPadding(dp(2f), 0, dp(2f), 0)
                     }
                 }
@@ -323,7 +362,7 @@ class MainActivity : AppCompatActivity() {
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), pill("#CC0F172A", "#FFFFFFFF", 3))
             addState(intArrayOf(android.R.attr.state_focused), pill("#BB1E293B", "#FFFFFFFF", 4))
-            addState(intArrayOf(), pill("#80F8FAFC", "#B0FFFFFF", 2))
+            addState(intArrayOf(), pill("#52F8FAFC", "#99FFFFFF", 2))
         }
     }
 
@@ -521,52 +560,29 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun openSettingsMenu() {
+    private fun showChannelsTab() {
+        tvPanelTitle.text = "CH LIST • Türksat 42°E"
+        settingsContainer.visibility = View.GONE
+        channelsContainer.visibility = View.VISIBLE
+        rvChannels.requestFocus()
+    }
+
+    private fun showSettingsTab() {
         val devLabel = when (deviceKind) {
-            DeviceKind.TV -> "Android TV"
+            DeviceKind.TV -> "TV"
             DeviceKind.TABLET -> "Tablet"
             DeviceKind.PHONE -> "Telefon"
         }
-        val items = arrayOf(
-            "📡 TKGS Kanal Güncelleme (Türksat 42°E)",
-            "🔍 Otomatik Uydu / TP Tarama (Türksat)",
-            "📋 Kanal Sıralama Yöneticisi (${channels.size} Kanal)",
-            "🛰️ Anten & DiSEqC Ayarları ($lnbLow / $lnbHigh)",
-            "🔄 Varsayılan Kanal Listesine Dön",
-            "🔌 USB OTG Yeniden Bağlan",
-            "🔧 USB OTG Tanılama ($devLabel)"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Hazo TV — Menü & Ayarlar ($devLabel)")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> startTkgsDialog()
-                    1 -> startScanDialog()
-                    2 -> openSortManagerDialog()
-                    3 -> showAntennaDialog()
-                    4 -> {
-                        channels.clear()
-                        channels.addAll(defaultChannels.map { it.copy() })
-                        currentIdx = 0
-                        saveMemory()
-                        refreshVisibleList()
-                        adapter.notifyDataSetChanged()
-                        Toast.makeText(this, "Varsayılan liste yüklendi", Toast.LENGTH_SHORT).show()
-                    }
-                    5 -> {
-                        driver.close()
-                        tryConnectUsb()
-                    }
-                    6 -> AlertDialog.Builder(this)
-                        .setTitle("USB OTG Tanılama ($devLabel)")
-                        .setMessage(driver.getDiagnostics(usbManager))
-                        .setPositiveButton("Yeniden Dene") { _, _ -> driver.close(); tryConnectUsb() }
-                        .setNegativeButton("Kapat", null)
-                        .show()
-                }
-            }
-            .setNegativeButton("Kapat", null)
-            .show()
+        tvPanelTitle.text = "⚙ Ayarlar • $devLabel"
+        channelsContainer.visibility = View.GONE
+        settingsContainer.visibility = View.VISIBLE
+        findViewById<Button>(R.id.btnBackToChannels).requestFocus()
+    }
+
+    private fun openSettingsMenu() {
+        infoBanner.visibility = View.GONE
+        chListPanel.visibility = View.VISIBLE
+        showSettingsTab()
     }
 
     private fun startTkgsDialog() {
@@ -733,6 +749,7 @@ class MainActivity : AppCompatActivity() {
     private fun openChList() {
         infoBanner.visibility = View.GONE
         chListPanel.visibility = View.VISIBLE
+        showChannelsTab()
         adapter.notifyDataSetChanged()
         rvChannels.requestFocus()
     }
@@ -756,14 +773,14 @@ class MainActivity : AppCompatActivity() {
         inner class VH(val tv: TextView) : RecyclerView.ViewHolder(tv)
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val rowH = when (deviceKind) {
-                DeviceKind.PHONE -> dp(32f)
-                DeviceKind.TABLET -> dp(44f)
-                DeviceKind.TV -> dp(52f)
+                DeviceKind.PHONE -> dp(27f)
+                DeviceKind.TABLET -> dp(42f)
+                DeviceKind.TV -> dp(50f)
             }
             val txtSp = when (deviceKind) {
-                DeviceKind.PHONE -> 11f
-                DeviceKind.TABLET -> 13.5f
-                DeviceKind.TV -> 16f
+                DeviceKind.PHONE -> 10f
+                DeviceKind.TABLET -> 13f
+                DeviceKind.TV -> 15.5f
             }
             val mPx = if (deviceKind == DeviceKind.PHONE) dp(2f) else dp(3f)
             val pH = if (deviceKind == DeviceKind.PHONE) dp(9f) else dp(12f)
