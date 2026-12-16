@@ -219,6 +219,7 @@ class MainActivity : AppCompatActivity() {
         btnSetSleep = findViewById(R.id.btnSetSleep)
 
         applyResponsiveLayout()
+        applyPowerSaveBrightness()
         loadMemory()
         refreshVisibleList()
 
@@ -287,11 +288,7 @@ class MainActivity : AppCompatActivity() {
                 driver.powerSaveMode = powerSaveMode
                 saveMemory()
                 text = if (powerSaveMode) "🔋 Pil Tasarrufu: Açık" else "🔋 Pil Tasarrufu: Kapalı"
-                if (driver.connected && driver.streaming) {
-                    driver.stopStreamServer()
-                    driver.startStreamServer()
-                    tuneChannel(currentIdx)
-                }
+                applyPowerSaveBrightness()
                 Toast.makeText(
                     this@MainActivity,
                     if (powerSaveMode) "Pil Tasarrufu açıldı (düşük CPU/EPG kapalı)" else "Pil Tasarrufu kapatıldı",
@@ -409,6 +406,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
 
+    private fun applyPowerSaveBrightness() {
+        val lp = window.attributes
+        lp.screenBrightness = if (powerSaveMode) 0.65f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = lp
+    }
+
     private fun applyResponsiveLayout() {
         val dm = resources.displayMetrics
         val panelLp = chListPanel.layoutParams as ViewGroup.MarginLayoutParams
@@ -499,7 +502,7 @@ class MainActivity : AppCompatActivity() {
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), pill("#CC0F172A", "#FFFFFFFF", 3))
             addState(intArrayOf(android.R.attr.state_focused), pill("#BB1E293B", "#FFFFFFFF", 4))
-            addState(intArrayOf(), pill("#52F8FAFC", "#99FFFFFF", 2))
+            addState(intArrayOf(), pill("#6AF8FAFC", "#AAFFFFFF", 2))
         }
     }
 

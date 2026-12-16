@@ -504,7 +504,7 @@ class KankyUsbDriver(private val context: Context) {
     fun startStreamServer() {
         if (streaming || !connected) return
         streaming = true
-        val bufSize = if (powerSaveMode) 65536 else 32768
+        val bufSize = 32768
         val poolCount = 12
         val freePool = ArrayBlockingQueue<ByteArray>(poolCount)
         repeat(poolCount) { freePool.offer(ByteArray(bufSize)) }
@@ -543,12 +543,12 @@ class KankyUsbDriver(private val context: Context) {
         // 2. USB Producer Thread: Zero-allocation async UsbRequest pipeline
         streamThread = Thread {
             try {
-                Process.setThreadPriority(if (powerSaveMode) Process.THREAD_PRIORITY_BACKGROUND else Process.THREAD_PRIORITY_URGENT_AUDIO)
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             } catch (_: Exception) {}
             val c = conn ?: return@Thread
             val ep = epTs ?: return@Thread
 
-            val reqCount = if (powerSaveMode) 3 else 4
+            val reqCount = 4
             val reqs = Array(reqCount) { UsbRequest().apply { initialize(c, ep) } }
             val bufs = Array(reqCount) { ByteBuffer.allocateDirect(bufSize) }
             var useAsync = true
@@ -611,7 +611,7 @@ class KankyUsbDriver(private val context: Context) {
             } catch (_: Exception) {}
             val acc = ByteArray(262144)
             var accLen = 0
-            val outBatch = ByteArray(TS_PACKET_SIZE * (if (powerSaveMode) 64 else 24))
+            val outBatch = ByteArray(TS_PACKET_SIZE * (if (powerSaveMode) 32 else 24))
             var outLen = 0
             var pktBuf: ByteArray? = null
 
