@@ -102,11 +102,14 @@ class KankyUsbDriver(private val context: Context) {
     private val recLock = Any()
     private val eitNow = ConcurrentHashMap<Int, String>()
     private val eitNext = ConcurrentHashMap<Int, String>()
-    private val eitReader = EitReader(eitNow, eitNext)
+    private val eitNextStart = ConcurrentHashMap<Int, Long>()
+    private val eitReader = EitReader(eitNow, eitNext, eitNextStart)
 
     fun getEpgForSid(sid: Int): Pair<String, String> {
         return Pair(eitNow[sid] ?: "", eitNext[sid] ?: "")
     }
+
+    fun getNextEpgStartMs(sid: Int): Long = eitNextStart[sid] ?: 0L
 
     fun startRecording(file: File): Boolean {
         synchronized(recLock) {
