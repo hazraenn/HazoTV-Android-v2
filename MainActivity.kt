@@ -260,13 +260,29 @@ class MainActivity : AppCompatActivity() {
 
         when (deviceKind) {
             DeviceKind.PHONE -> {
-                val w = (dm.widthPixels * 0.42f).toInt().coerceIn(dp(260f), dp(330f))
+                val w = (dm.widthPixels * 0.34f).toInt().coerceIn(dp(215f), dp(260f))
                 panelLp.width = w
-                panelLp.setMargins(dp(10f), dp(10f), dp(10f), dp(10f))
-                bannerLp.setMargins(dp(12f), dp(10f), dp(12f), dp(10f))
-                tvChNum.textSize = 22f
-                tvChName.textSize = 15f
-                tvTpInfo.textSize = 11f
+                panelLp.setMargins(dp(8f), dp(8f), dp(8f), dp(8f))
+                chListPanel.setPadding(dp(8f), dp(8f), dp(8f), dp(6f))
+                bannerLp.setMargins(dp(16f), dp(8f), dp(16f), dp(8f))
+                infoBanner.setPadding(dp(10f), dp(6f), dp(12f), dp(6f))
+                tvChNum.textSize = 17f
+                tvChNum.setPadding(0, 0, dp(10f), 0)
+                tvChName.textSize = 13f
+                tvTpInfo.textSize = 10f
+                tvStrengthLbl.textSize = 9.5f
+                tvQualityLbl.textSize = 9.5f
+                tvUsbStatus.textSize = 9.5f
+                for (bid in intArrayOf(
+                    R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k,
+                    R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu
+                )) {
+                    findViewById<Button>(bid).apply {
+                        layoutParams.height = dp(27f)
+                        textSize = 9.5f
+                        setPadding(dp(2f), 0, dp(2f), 0)
+                    }
+                }
             }
             DeviceKind.TABLET -> {
                 panelLp.width = dp(340f)
@@ -740,17 +756,17 @@ class MainActivity : AppCompatActivity() {
         inner class VH(val tv: TextView) : RecyclerView.ViewHolder(tv)
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val rowH = when (deviceKind) {
-                DeviceKind.PHONE -> dp(40f)
-                DeviceKind.TABLET -> dp(46f)
+                DeviceKind.PHONE -> dp(32f)
+                DeviceKind.TABLET -> dp(44f)
                 DeviceKind.TV -> dp(52f)
             }
             val txtSp = when (deviceKind) {
-                DeviceKind.PHONE -> 12.5f
-                DeviceKind.TABLET -> 14f
+                DeviceKind.PHONE -> 11f
+                DeviceKind.TABLET -> 13.5f
                 DeviceKind.TV -> 16f
             }
-            val mPx = dp(3f)
-            val pH = dp(12f)
+            val mPx = if (deviceKind == DeviceKind.PHONE) dp(2f) else dp(3f)
+            val pH = if (deviceKind == DeviceKind.PHONE) dp(9f) else dp(12f)
             val tv = TextView(parent.context).apply {
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, rowH).apply {
                     setMargins(0, mPx, 0, mPx)
