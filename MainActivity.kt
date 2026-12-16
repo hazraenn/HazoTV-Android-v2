@@ -81,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     )
 
     private enum class DeviceKind { PHONE, TABLET, TV }
+    data class EpgReminder(val sid: Int, val channelName: String, val programTitle: String, val triggerAtMs: Long)
 
     private val defaultChannels = listOf(
         Channel(1, "TRT 1 HD", 11958, "V", 27500, 10501, "FHD"),
@@ -102,6 +103,7 @@ class MainActivity : AppCompatActivity() {
     private val favGroups = arrayOf("Favoriler", "Haber", "Spor", "Sinema", "Çocuk", "Belgesel", "Müzik")
     private var visibleChannels = mutableListOf<Channel>()
     private var sleepRemainingMin = 0
+    private val epgReminders = mutableListOf<EpgReminder>()
     @Volatile private var syncServerRunning = false
     private var syncServer: ServerSocket? = null
 
@@ -123,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var channelsContainer: LinearLayout
     private lateinit var settingsContainer: LinearLayout
     private lateinit var tvPanelTitle: TextView
+    private lateinit var tvBannerLogo: TextView
     private lateinit var tvChNum: TextView
     private lateinit var tvChName: TextView
     private lateinit var tvTpInfo: TextView
@@ -158,6 +161,22 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             updateEpgUi()
             uiHandler.postDelayed(this, 3000)
+        }
+    }
+    private val epgReminderRun = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            val due = epgReminders.filter { it.triggerAtMs <= now }
+            if (due.isNotEmpty()) {
+                epgReminders.removeAll(due)
+                val target = due.last()
+                val idx = channels.indexOfFirst { it.sid == target.sid || it.name.equals(target.channelName, true) }
+                if (idx >= 0) {
+                    tuneChannel(idx)
+                    Toast.makeText(this@MainActivity, "⏰ Hatırlatıcı: ${target.programTitle} (${target.channelName})", Toast.LENGTH_LONG).show()
+                }
+            }
+            if (epgReminders.isNotEmpty()) uiHandler.postDelayed(this, 10_000L)
         }
     }
 
@@ -205,6 +224,7 @@ class MainActivity : AppCompatActivity() {
         channelsContainer = findViewById(R.id.channelsContainer)
         settingsContainer = findViewById(R.id.settingsContainer)
         tvPanelTitle = findViewById(R.id.tvPanelTitle)
+        tvBannerLogo = findViewById(R.id.tvBannerLogo)
         tvChNum = findViewById(R.id.tvChNum)
         tvChName = findViewById(R.id.tvChName)
         tvTpInfo = findViewById(R.id.tvTpInfo)
@@ -219,14 +239,13 @@ class MainActivity : AppCompatActivity() {
         btnSetSleep = findViewById(R.id.btnSetSleep)
 
         applyResponsiveLayout()
-        applyPowerSaveBrightness()
         loadMemory()
         refreshVisibleList()
 
         for (bid in intArrayOf(
             R.id.btnCloseList, R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k, R.id.btnFilterFav,
             R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu,
-            R.id.btnBackToChannels, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetPip,
+            R.id.btnBackToChannels, R.id.btnSetEpgReminder, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetPip,
             R.id.btnSetTkgs, R.id.btnSetScan, R.id.btnSetSort, R.id.btnSetHazoList, R.id.btnSetMultiSat,
             R.id.btnSetSync, R.id.btnSetPowerSave, R.id.btnSetSleep,
             R.id.btnSetAntenna, R.id.btnSetReset, R.id.btnSetReconnect, R.id.btnSetDiag
@@ -262,6 +281,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnListJump).setOnClickListener { showJumpSlotDialog(currentIdx) }
         findViewById<Button>(R.id.btnListMenu).setOnClickListener { showSettingsTab() }
         findViewById<Button>(R.id.btnBackToChannels).setOnClickListener { showChannelsTab() }
+        findViewById<Button>(R.id.btnSetEpgReminder).setOnClickListener { showEpgReminderDialog() }
+        tvEpgInfo.setOnClickListener { showEpgReminderDialog() }
         findViewById<Button>(R.id.btnSetAudioSub).setOnClickListener { showAudioSubtitleDialog() }
         findViewById<Button>(R.id.btnSetRec).setOnClickListener { toggleRecording() }
         findViewById<Button>(R.id.btnSetTimeshift).setOnClickListener { showTimeshiftDialog() }
@@ -288,8 +309,7 @@ class MainActivity : AppCompatActivity() {
                 driver.powerSaveMode = powerSaveMode
                 saveMemory()
                 text = if (powerSaveMode) "🔋 Pil Tasarrufu: Açık" else "🔋 Pil Tasarrufu: Kapalı"
-                applyPowerSaveBrightness()
-                Toast.makeText(
+                        Toast.makeText(
                     this@MainActivity,
                     if (powerSaveMode) "Pil Tasarrufu açıldı (düşük CPU/EPG kapalı)" else "Pil Tasarrufu kapatıldı",
                     Toast.LENGTH_SHORT
@@ -405,12 +425,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun applyPowerSaveBrightness() {
-        val lp = window.attributes
-        lp.screenBrightness = if (powerSaveMode) 0.65f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        window.attributes = lp
-    }
 
     private fun applyResponsiveLayout() {
         val dm = resources.displayMetrics
@@ -629,6 +643,7 @@ class MainActivity : AppCompatActivity() {
         refreshVisibleList()
         adapter.notifyDataSetChanged()
         rvChannels.scrollToPosition(target.coerceIn(0, (visibleChannels.size - 1).coerceAtLeast(0)))
+        applyChannelLogo(tvBannerLogo, ch.name)
         tvChNum.text = "%04d".format(ch.num)
     }
 
@@ -1064,6 +1079,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         uiHandler.removeCallbacks(epgRefreshRun)
         uiHandler.removeCallbacks(sleepTickRun)
+        uiHandler.removeCallbacks(epgReminderRun)
         stopSyncServer()
         super.onDestroy()
         try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
@@ -1512,8 +1528,120 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+
+    private fun getChannelBrand(name: String): Pair<String, Int> {
+        val n = normalizeTr(name)
+        return when {
+            n.contains("TRT 1") -> "TRT1" to Color.parseColor("#DC2626")
+            n.contains("TRT HABER") -> "TRTH" to Color.parseColor("#0284C7")
+            n.contains("TRT MUZIK") -> "TRTM" to Color.parseColor("#9333EA")
+            n.contains("TRT COCUK") -> "TRTC" to Color.parseColor("#F59E0B")
+            n.contains("TRT 4K") -> "4K" to Color.parseColor("#0F172A")
+            n.contains("TRT") -> "TRT" to Color.parseColor("#E11D48")
+            n.startsWith("ATV") -> "atv" to Color.parseColor("#EA580C")
+            n.contains("A HABER") -> "aH" to Color.parseColor("#B91C1C")
+            n.startsWith("A2") -> "a2" to Color.parseColor("#D97706")
+            n.contains("KANAL D") -> "D" to Color.parseColor("#2563EB")
+            n.contains("STAR") -> "★" to Color.parseColor("#BE123C")
+            n.contains("SHOW MAX") -> "MAX" to Color.parseColor("#7C3AED")
+            n.contains("SHOW") -> "SHOW" to Color.parseColor("#1E293B")
+            n.startsWith("NOW") || n.contains("FOX") -> "NOW" to Color.parseColor("#E11D48")
+            n.contains("KANAL 7") -> "7" to Color.parseColor("#1D4ED8")
+            n.contains("TV8") || n.contains("TV 8") -> "tv8" to Color.parseColor("#4F46E5")
+            n.contains("TGRT") -> "TGRT" to Color.parseColor("#0369A1")
+            n.contains("CNN") -> "CNN" to Color.parseColor("#DC2626")
+            n.contains("TV 2") || n.contains("TEVE") -> "tv2" to Color.parseColor("#0D9488")
+            n.contains("ORDU") || n.contains("ALTAS") -> "OA" to Color.parseColor("#15803D")
+            n.contains("360") -> "360" to Color.parseColor("#0F766E")
+            n.contains("BEYAZ") -> "BYZ" to Color.parseColor("#334155")
+            n.contains("TLC") -> "TLC" to Color.parseColor("#0284C7")
+            n.contains("DMAX") -> "DMAX" to Color.parseColor("#1E293B")
+            n.contains("CARTOON") -> "CN" to Color.parseColor("#111827")
+            n.contains("MINIKA COCUK") -> "MC" to Color.parseColor("#EC4899")
+            n.contains("MINIKA GO") -> "MGO" to Color.parseColor("#22C55E")
+            n.contains("NTV") -> "NTV" to Color.parseColor("#059669")
+            n.contains("HABERTURK") -> "HT" to Color.parseColor("#B91C1C")
+            n.contains("HALK") -> "HALK" to Color.parseColor("#2563EB")
+            n.contains("SOZCU") -> "SZC" to Color.parseColor("#DC2626")
+            else -> {
+                val words = n.split(" ").filter { it.isNotEmpty() && it != "HD" && it != "TV" }
+                val abbr = if (words.size >= 2) "${words[0].first()}${words[1].first()}" else (words.firstOrNull()?.take(3) ?: "TV")
+                val palette = intArrayOf(
+                    Color.parseColor("#2563EB"), Color.parseColor("#0D9488"),
+                    Color.parseColor("#D97706"), Color.parseColor("#7C3AED"),
+                    Color.parseColor("#DB2777"), Color.parseColor("#059669")
+                )
+                abbr to palette[abs(n.hashCode()) % palette.size]
+            }
+        }
+    }
+
+    private fun applyChannelLogo(tv: TextView, chName: String) {
+        val (abbr, color) = getChannelBrand(chName)
+        tv.text = abbr
+        tv.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(5f).toFloat()
+            setColor(color)
+            setStroke(dp(1f), Color.parseColor("#AAFFFFFF"))
+        }
+    }
+
+    private fun showEpgReminderDialog() {
+        val ch = channels.getOrNull(currentIdx) ?: return
+        val (_, nextTitle) = driver.getEpgForSid(ch.sid)
+        val nextStart = driver.getNextEpgStartMs(ch.sid)
+        val opts = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        if (nextTitle.isNotEmpty() && nextStart > System.currentTimeMillis()) {
+            val hm = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(nextStart))
+            opts.add("📺 Sonraki: $nextTitle ($hm)")
+            actions.add { addEpgReminder(ch, nextTitle, nextStart) }
+        }
+        for (min in intArrayOf(5, 10, 15, 30, 60)) {
+            val lbl = if (nextTitle.isNotEmpty()) "$min dk sonra: $nextTitle" else "$min dk sonra: ${ch.name}"
+            opts.add("⏱ $lbl")
+            actions.add {
+                val prog = if (nextTitle.isNotEmpty()) nextTitle else "${ch.name} Yayını"
+                addEpgReminder(ch, prog, System.currentTimeMillis() + min * 60_000L)
+            }
+        }
+        if (epgReminders.isNotEmpty()) {
+            opts.add("🗑 Aktif Hatırlatıcıları Yönet (${epgReminders.size})")
+            actions.add { manageEpgRemindersDialog() }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("⏰ EPG Program Hatırlatıcı — ${ch.name}")
+            .setItems(opts.toTypedArray()) { _, w -> actions[w]() }
+            .setNegativeButton("Kapat", null)
+            .show()
+    }
+
+    private fun addEpgReminder(ch: Channel, programTitle: String, triggerAtMs: Long) {
+        epgReminders.removeAll { it.sid == ch.sid && it.programTitle == programTitle }
+        epgReminders.add(EpgReminder(ch.sid, ch.name, programTitle, triggerAtMs))
+        uiHandler.removeCallbacks(epgReminderRun)
+        uiHandler.postDelayed(epgReminderRun, 10_000L)
+        val hm = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(triggerAtMs))
+        Toast.makeText(this, "⏰ Hatırlatıcı kuruldu: $programTitle ($hm)", Toast.LENGTH_LONG).show()
+    }
+
+    private fun manageEpgRemindersDialog() {
+        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val items = epgReminders.map { "${fmt.format(Date(it.triggerAtMs))} • ${it.channelName} — ${it.programTitle}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("⏰ Aktif Hatırlatıcılar (Silmek için dokun)")
+            .setItems(items) { _, w ->
+                epgReminders.removeAt(w)
+                Toast.makeText(this, "Hatırlatıcı silindi", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Kapat", null)
+            .show()
+    }
+
     inner class ChannelAdapter : RecyclerView.Adapter<ChannelAdapter.VH>() {
-        inner class VH(val tv: TextView) : RecyclerView.ViewHolder(tv)
+        inner class VH(val row: LinearLayout, val logo: TextView, val tv: TextView) : RecyclerView.ViewHolder(row)
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val rowH = when (deviceKind) {
                 DeviceKind.PHONE -> dp(27f)
@@ -1525,39 +1653,61 @@ class MainActivity : AppCompatActivity() {
                 DeviceKind.TABLET -> 13f
                 DeviceKind.TV -> 15.5f
             }
+            val logoW = if (deviceKind == DeviceKind.PHONE) dp(25f) else dp(34f)
+            val logoH = if (deviceKind == DeviceKind.PHONE) dp(16f) else dp(22f)
+            val logoSp = if (deviceKind == DeviceKind.PHONE) 7.5f else 9.5f
             val mPx = if (deviceKind == DeviceKind.PHONE) dp(2f) else dp(3f)
-            val pH = if (deviceKind == DeviceKind.PHONE) dp(9f) else dp(12f)
-            val tv = TextView(parent.context).apply {
-                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, rowH).apply {
-                    setMargins(0, mPx, 0, mPx)
+            val pH = if (deviceKind == DeviceKind.PHONE) dp(7f) else dp(10f)
+
+            val logo = TextView(parent.context).apply {
+                layoutParams = LinearLayout.LayoutParams(logoW, logoH).apply {
+                    marginEnd = dp(6f)
                 }
-                setPadding(pH, 0, pH, 0)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                textSize = logoSp
+                setTextColor(Color.WHITE)
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            }
+            val tv = TextView(parent.context).apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 gravity = Gravity.CENTER_VERTICAL
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 textSize = txtSp
                 setTextColor(Color.parseColor("#0F172A"))
+            }
+            val row = LinearLayout(parent.context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, rowH).apply {
+                    setMargins(0, mPx, 0, mPx)
+                }
+                setPadding(pH, 0, pH, 0)
                 background = makeGlassSelector()
                 isFocusable = true
                 isClickable = true
+                addView(logo)
+                addView(tv)
                 setOnFocusChangeListener { _, hasFocus ->
-                    setTextColor(if (hasFocus) Color.WHITE else Color.parseColor("#0F172A"))
+                    tv.setTextColor(if (hasFocus) Color.WHITE else Color.parseColor("#0F172A"))
                 }
             }
-            return VH(tv)
+            return VH(row, logo, tv)
         }
         override fun getItemCount() = visibleChannels.size
         override fun onBindViewHolder(holder: VH, position: Int) {
             val ch = visibleChannels[position]
             val active = (channels.getOrNull(currentIdx)?.sid == ch.sid && channels.getOrNull(currentIdx)?.num == ch.num)
             val favMark = if (ch.fav.isNotEmpty()) "★ " else ""
-            holder.tv.text = "%s%s%04d   %s   [%s]".format(if (active) "▶ " else "", favMark, ch.num, ch.name, ch.tag)
-            holder.tv.setOnClickListener {
+            applyChannelLogo(holder.logo, ch.name)
+            holder.tv.text = "%s%s%04d  %s  [%s]".format(if (active) "▶ " else "", favMark, ch.num, ch.name, ch.tag)
+            holder.row.setOnClickListener {
                 val realIdx = channels.indexOfFirst { it.num == ch.num && it.sid == ch.sid }
                 if (realIdx >= 0) tuneChannel(realIdx)
                 closeChList()
             }
-            holder.tv.setOnLongClickListener {
+            holder.row.setOnLongClickListener {
                 val realIdx = channels.indexOfFirst { it.num == ch.num && it.sid == ch.sid }
                 if (realIdx >= 0) showChannelQuickActions(realIdx)
                 true

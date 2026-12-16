@@ -1197,8 +1197,18 @@ class KankyUsbDriver(private val context: Context) {
 
     private class EitReader(
         private val nowMap: ConcurrentHashMap<Int, String>,
-        private val nextMap: ConcurrentHashMap<Int, String>
+        private val nextMap: ConcurrentHashMap<Int, String>,
+        private val nextStartMap: ConcurrentHashMap<Int, Long>
     ) {
+        private fun bcd(v: Int): Int = ((v shr 4) and 0x0F) * 10 + (v and 0x0F)
+        private fun parseStartMs(buf: ByteArray, off: Int): Long {
+            val mjd = ((buf[off].toInt() and 0xFF) shl 8) or (buf[off + 1].toInt() and 0xFF)
+            if (mjd < 40587) return 0L
+            val hh = bcd(buf[off + 2].toInt() and 0xFF)
+            val mm = bcd(buf[off + 3].toInt() and 0xFF)
+            val ss = bcd(buf[off + 4].toInt() and 0xFF)
+            return ((mjd - 40587).toLong() * 86400L + hh * 3600L + mm * 60L + ss) * 1000L
+        }
         private val iso = Charset.forName("ISO-8859-9")
         fun feedPacket(acc: ByteArray, pos: Int) {
             val afc = (acc[pos + 3].toInt() shr 4) and 3
@@ -1229,7 +1239,13 @@ class KankyUsbDriver(private val context: Context) {
                         val start = if (raw.isNotEmpty() && (raw[0].toInt() and 0xFF) < 0x20) 1 else 0
                         val title = String(raw, start, raw.size - start, iso).trim()
                         if (title.isNotEmpty()) {
-                            if (secNum == 0) nowMap[sid] = title else if (secNum == 1) nextMap[sid] = title
+                            if (secNum == 0) {
+                                nowMap[sid] = title
+                            } else if (secNum == 1) {
+                                nextMap[sid] = title
+                                val stMs = parseStartMs(acc, i + 2)
+                                if (stMs > 0L) nextStartMap[sid] = stMs
+                            }
                         }
                         break
                     }

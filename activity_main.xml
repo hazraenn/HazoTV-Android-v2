@@ -23,6 +23,18 @@
         android:gravity="center_vertical">
 
         <TextView
+            android:id="@+id/tvBannerLogo"
+            android:layout_width="34dp"
+            android:layout_height="22dp"
+            android:layout_marginEnd="8dp"
+            android:gravity="center"
+            android:text="TV"
+            android:textColor="#FFFFFF"
+            android:textSize="9.5sp"
+            android:textStyle="bold"
+            android:maxLines="1" />
+
+        <TextView
             android:id="@+id/tvChNum"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -397,6 +409,21 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
+
+                    <Button
+                        android:id="@+id/btnSetEpgReminder"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="⏰ EPG Program Hatırlatıcı"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
 
                     <Button
                         android:id="@+id/btnSetAudioSub"
