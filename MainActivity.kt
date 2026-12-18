@@ -342,7 +342,12 @@ class MainActivity : AppCompatActivity() {
             }
             AlertDialog.Builder(this)
                 .setTitle("USB OTG Tanılama ($devLabel)")
-                .setMessage("Cihaz Profili: $deviceProfileLabel\n\n" + driver.getDiagnostics(usbManager))
+                .setMessage(
+                    "Cihaz Profili: $deviceProfileLabel\n" +
+                    "Ses Çözücü: ${if (isFfmpegAvailable()) "FFmpeg (MP2 / AC3 / E-AC3 / AAC)" else "Yalnızca Sistem MediaCodec"}\n" +
+                    "Ses İzleri: ${getAudioTracksSummary()}\n\n" +
+                    driver.getDiagnostics(usbManager)
+                )
                 .setPositiveButton("Yeniden Dene") { _, _ -> driver.close(); tryConnectUsb() }
                 .setNegativeButton("Kapat", null)
                 .show()
@@ -360,10 +365,7 @@ class MainActivity : AppCompatActivity() {
             .build()
         val renderersFactory = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
-            .setExtensionRendererMode(
-                if (isXiaomiOrMediaTek) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-            )
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableAudioTrackPlaybackParams(false)
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -999,6 +1001,26 @@ class MainActivity : AppCompatActivity() {
             tvEpgInfo.text = txt
             tvEpgInfo.visibility = View.VISIBLE
         }
+    }
+
+    private fun isFfmpegAvailable(): Boolean = runCatching {
+        Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer")
+        true
+    }.getOrDefault(false)
+
+    private fun getAudioTracksSummary(): String {
+        val p = player ?: return "Yok"
+        val out = mutableListOf<String>()
+        for (g in p.currentTracks.groups) {
+            if (g.type == C.TRACK_TYPE_AUDIO) {
+                for (i in 0 until g.length) {
+                    val fmt = g.getTrackFormat(i)
+                    val mark = if (g.isTrackSelected(i)) "✓" else ""
+                    out.add("${mark}${fmt.sampleMimeType ?: "?"} (${fmt.language ?: "-"}, ${fmt.channelCount}ch)")
+                }
+            }
+        }
+        return if (out.isEmpty()) "Bulunamadı" else out.joinToString(", ")
     }
 
     private fun showAudioSubtitleDialog() {
