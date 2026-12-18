@@ -67,6 +67,10 @@ class KankyUsbDriver(private val context: Context) {
     private var epTs: UsbEndpoint? = null
     private var seq = 0xFF
     private val cmdLock = Any()
+    private val rxBuf = ByteArray(512)
+    private var cachedFwChunks: List<ByteArray>? = null
+    private var cachedRegWrites: List<ByteArray>? = null
+    private var cachedI2cWrites: List<Triple<Int, String, ByteArray>>? = null
     private val openLock = Any()
 
     @Volatile var connected = false
@@ -258,11 +262,10 @@ class KankyUsbDriver(private val context: Context) {
                     val wr = c.bulkTransfer(tx, frame, frame.size, timeoutMs)
                     if (wr < 0) throw IllegalStateException("bulk write hata ($wr) cmd=0x${cmd.toString(16)}")
 
-                    val buf = ByteArray(512)
-                    val rd = c.bulkTransfer(rx, buf, buf.size, timeoutMs)
+                    val rd = c.bulkTransfer(rx, rxBuf, rxBuf.size, timeoutMs)
                     if (rd < 5) throw IllegalStateException("kısa yanıt ($rd bayt) cmd=0x${cmd.toString(16)}")
-                    if (buf[2].toInt() != 0) throw IllegalStateException("IT9300 durum=0x${buf[2].toInt() and 0xFF}")
-                    return buf.copyOfRange(3, rd - 2)
+                    if (rxBuf[2].toInt() != 0) throw IllegalStateException("IT9300 durum=0x${rxBuf[2].toInt() and 0xFF}")
+                    return rxBuf.copyOfRange(3, rd - 2)
                 } catch (e: Exception) {
                     lastEx = e
                     Thread.sleep(15)
@@ -293,38 +296,62 @@ class KankyUsbDriver(private val context: Context) {
         return out
     }
 
+    private fun ensureInitCache() {
+        if (cachedFwChunks != null && cachedRegWrites != null && cachedI2cWrites != null) return
+        val jsonStr = context.assets.open("kanky_cold_init.json").bufferedReader().use { it.readText() }
+        val root = JSONObject(jsonStr)
+        val fw = root.getJSONArray("it9300_fw_chunks")
+        cachedFwChunks = List(fw.length()) { hexToBytes(fw.getString(it)) }
+        val regs = root.getJSONArray("it9300_reg_writes")
+        cachedRegWrites = List(regs.length()) { hexToBytes(regs.getString(it)) }
+        val i2c = root.getJSONArray("avl_rda_i2c_writes")
+        cachedI2cWrites = List(i2c.length()) {
+            val arr = i2c.getJSONArray(it)
+            val addr = arr.getInt(0)
+            val hex = arr.getString(1)
+            Triple(addr, hex, hexToBytes(hex))
+        }
+    }
+
     private fun coldInit(): Boolean {
         return try {
-            val jsonStr = context.assets.open("kanky_cold_init.json").bufferedReader().use { it.readText() }
-            val root = JSONObject(jsonStr)
-
-            val fwInfo = try { it930xCmd(0x22, byteArrayOf(0x01)) } catch (_: Exception) { ByteArray(0) }
+            val fwInfo = try { it930xCmd(0x22, byteArrayOf(0x01), 600) } catch (_: Exception) { ByteArray(0) }
             val needsFw = fwInfo.size < 4 || fwInfo.all { it.toInt() == 0 }
-            if (needsFw) {
-                val fw = root.getJSONArray("it9300_fw_chunks")
-                for (i in 0 until fw.length()) {
-                    it930xCmd(0x29, hexToBytes(fw.getString(i)), 2500)
+
+            // Fast warm-boot check: if IT9300 FW & AVL62X1 are already awake, skip full upload
+            if (!needsFw) {
+                val avlAwake = try {
+                    i2cWrite(AVL_ADDR, byteArrayOf(0x00, 0x02, 0x00))
+                    val st = i2cRead(AVL_ADDR, 2)
+                    st.size >= 2 && (st[0].toInt() == 0 && st[1].toInt() == 0)
+                } catch (_: Exception) { false }
+                if (avlAwake) {
+                    demodReady = true
+                    lastError = "Hazır"
+                    return true
                 }
-                it930xCmd(0x23, byteArrayOf(), 2500)
-                Thread.sleep(50)
             }
 
-            val regs = root.getJSONArray("it9300_reg_writes")
-            for (i in 0 until regs.length()) {
-                it930xCmd(0x01, hexToBytes(regs.getString(i)))
+            ensureInitCache()
+            if (needsFw) {
+                for (chunk in cachedFwChunks!!) {
+                    it930xCmd(0x29, chunk, 1800)
+                }
+                it930xCmd(0x23, byteArrayOf(), 1800)
+                Thread.sleep(20)
             }
-            Thread.sleep(50)
 
-            val i2c = root.getJSONArray("avl_rda_i2c_writes")
-            for (i in 0 until i2c.length()) {
-                val arr = i2c.getJSONArray(i)
-                val addr = arr.getInt(0)
-                val hex = arr.getString(1)
-                i2cWrite(addr, hexToBytes(hex))
+            for (reg in cachedRegWrites!!) {
+                it930xCmd(0x01, reg, 1200)
+            }
+            Thread.sleep(20)
+
+            for ((addr, hex, bytes) in cachedI2cWrites!!) {
+                i2cWrite(addr, bytes)
                 if (addr == AVL_ADDR) {
-                    if (hex == "0002000018") waitAvlReady(1500)
-                    else if (hex == "0002000001") waitAvlReady(800)
-                    else if (hex == "11005000200000") Thread.sleep(20)
+                    if (hex == "0002000018") waitAvlReady(1200)
+                    else if (hex == "0002000001") waitAvlReady(600)
+                    else if (hex == "11005000200000") Thread.sleep(8)
                 }
             }
             demodReady = true
