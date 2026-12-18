@@ -5,7 +5,9 @@ import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.os.Environment
 import android.util.Rational
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.common.TrackSelectionOverride
 import java.io.File
 import java.text.SimpleDateFormat
@@ -116,6 +118,8 @@ class MainActivity : AppCompatActivity() {
     private var activeRecFile: File? = null
     @Volatile private var tuneSeq = 0
     private var deviceKind = DeviceKind.PHONE
+    private var deviceProfileLabel = "Standart Android"
+    private var isXiaomiOrMediaTek = false
 
     private lateinit var driver: KankyUsbDriver
     private lateinit var usbManager: UsbManager
@@ -338,7 +342,7 @@ class MainActivity : AppCompatActivity() {
             }
             AlertDialog.Builder(this)
                 .setTitle("USB OTG Tanılama ($devLabel)")
-                .setMessage(driver.getDiagnostics(usbManager))
+                .setMessage("Cihaz Profili: $deviceProfileLabel\n\n" + driver.getDiagnostics(usbManager))
                 .setPositiveButton("Yeniden Dene") { _, _ -> driver.close(); tryConnectUsb() }
                 .setNegativeButton("Kapat", null)
                 .show()
@@ -351,13 +355,36 @@ class MainActivity : AppCompatActivity() {
 
         val pv = findViewById<PlayerView>(R.id.playerView)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(800, 4500, 200, 450)
+            .setBufferDurationsMs(if (isXiaomiOrMediaTek) 1000 else 800, 4500, 250, 500)
             .setBackBuffer(60000, true)
             .build()
-        player = ExoPlayer.Builder(this)
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(
+                if (isXiaomiOrMediaTek) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            )
+            .setEnableAudioTrackPlaybackParams(false)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        player = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
-            .build().also {
-                pv.player = it
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build().also { exo ->
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .setPreferredAudioLanguages("tur", "tr", "eng", "en")
+                    .setMaxAudioChannelCount(if (deviceKind == DeviceKind.PHONE) 2 else 6)
+                    .setAudioOffloadPreferences(
+                        androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                            .setAudioOffloadMode(androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                            .build()
+                    )
+                    .build()
+                exo.volume = 1.0f
+                pv.player = exo
                 pv.useController = false
             }
         pv.isClickable = true
@@ -416,12 +443,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun detectDeviceKind() {
         val uiMode = getSystemService(UI_MODE_SERVICE) as UiModeManager
-        if (uiMode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
-            deviceKind = DeviceKind.TV
-            return
+        deviceKind = if (uiMode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            DeviceKind.TV
+        } else {
+            val swDp = resources.configuration.smallestScreenWidthDp
+            if (swDp >= 600) DeviceKind.TABLET else DeviceKind.PHONE
         }
-        val swDp = resources.configuration.smallestScreenWidthDp
-        deviceKind = if (swDp >= 600) DeviceKind.TABLET else DeviceKind.PHONE
+
+        val mfr = (Build.MANUFACTURER ?: "").lowercase(Locale.ROOT)
+        val model = Build.MODEL ?: "Cihaz"
+        val hw = ((Build.HARDWARE ?: "") + " " + (Build.BOARD ?: "")).lowercase(Locale.ROOT)
+        val isXiaomi = mfr.contains("xiaomi") || mfr.contains("redmi") || mfr.contains("poco")
+        val isMtk = hw.contains("mt") || hw.contains("mediatek") || hw.contains("dimensity")
+        isXiaomiOrMediaTek = isXiaomi || isMtk
+        deviceProfileLabel = when {
+            isXiaomi && isMtk -> "$model (Xiaomi/MediaTek Ses Uyumu)"
+            isXiaomi -> "$model (Xiaomi/HyperOS Uyumu)"
+            isMtk -> "$model (MediaTek Ses Uyumu)"
+            deviceKind == DeviceKind.TV -> "$model (Android TV)"
+            else -> "$model (${if (deviceKind == DeviceKind.TABLET) "Tablet" else "Telefon"})"
+        }
     }
 
     private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
