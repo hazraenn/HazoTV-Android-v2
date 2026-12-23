@@ -262,7 +262,15 @@ class MainActivity : AppCompatActivity() {
         pbQuality = findViewById(R.id.pbQuality)
         tvUsbStatus = findViewById(R.id.tvUsbStatus)
         rvChannels = findViewById(R.id.rvChannels)
-        etSearchChannel = findViewById(R.id.etSearchChannel)
+        etSearchChannel = findViewById<EditText>(R.id.etSearchChannel).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14f).toFloat()
+                setColor(Color.parseColor("#6AF8FAFC"))
+                setStroke(dp(1f), Color.parseColor("#AAFFFFFF"))
+            }
+            setPadding(dp(10f), dp(2f), dp(8f), dp(2f))
+        }
         btnSetSleep = findViewById(R.id.btnSetSleep)
         btnSetAspect = findViewById(R.id.btnSetAspect)
         btnListPrev = findViewById(R.id.btnListPrev)
