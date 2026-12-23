@@ -60,6 +60,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -110,6 +111,8 @@ class MainActivity : AppCompatActivity() {
     private var syncServer: ServerSocket? = null
 
     private var currentIdx = 0
+    private var prevIdx = -1
+    private var aspectMode = 0
     private var lnbLow = 9750
     private var lnbHigh = 10600
     private var diseqcPort = 0
@@ -142,6 +145,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rvChannels: RecyclerView
     private lateinit var etSearchChannel: EditText
     private lateinit var btnSetSleep: Button
+    private lateinit var btnSetAspect: Button
+    private lateinit var btnSetPrevChannel: Button
+    private lateinit var playerView: PlayerView
     private lateinit var adapter: ChannelAdapter
     private lateinit var gestureDetector: GestureDetector
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -241,15 +247,18 @@ class MainActivity : AppCompatActivity() {
         rvChannels = findViewById(R.id.rvChannels)
         etSearchChannel = findViewById(R.id.etSearchChannel)
         btnSetSleep = findViewById(R.id.btnSetSleep)
+        btnSetAspect = findViewById(R.id.btnSetAspect)
+        btnSetPrevChannel = findViewById(R.id.btnSetPrevChannel)
 
         applyResponsiveLayout()
         loadMemory()
         refreshVisibleList()
+        updatePrevChannelBtn()
 
         for (bid in intArrayOf(
             R.id.btnCloseList, R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k, R.id.btnFilterFav,
             R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu,
-            R.id.btnBackToChannels, R.id.btnSetEpgReminder, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetPip,
+            R.id.btnBackToChannels, R.id.btnSetPrevChannel, R.id.btnSetAspect, R.id.btnSetEpgReminder, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetPip,
             R.id.btnSetTkgs, R.id.btnSetScan, R.id.btnSetSort, R.id.btnSetHazoList, R.id.btnSetMultiSat,
             R.id.btnSetSync, R.id.btnSetPowerSave, R.id.btnSetSleep,
             R.id.btnSetAntenna, R.id.btnSetReset, R.id.btnSetReconnect, R.id.btnSetDiag
@@ -285,6 +294,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnListJump).setOnClickListener { showJumpSlotDialog(currentIdx) }
         findViewById<Button>(R.id.btnListMenu).setOnClickListener { showSettingsTab() }
         findViewById<Button>(R.id.btnBackToChannels).setOnClickListener { showChannelsTab() }
+        btnSetPrevChannel.setOnClickListener { switchToPrevChannel() }
+        btnSetAspect.setOnClickListener { cycleAspectMode() }
         findViewById<Button>(R.id.btnSetEpgReminder).setOnClickListener { showEpgReminderDialog() }
         tvEpgInfo.setOnClickListener { showEpgReminderDialog() }
         findViewById<Button>(R.id.btnSetAudioSub).setOnClickListener { showAudioSubtitleDialog() }
@@ -359,6 +370,8 @@ class MainActivity : AppCompatActivity() {
         infoBanner.setOnClickListener { openSettingsMenu() }
 
         val pv = findViewById<PlayerView>(R.id.playerView)
+        playerView = pv
+        applyAspectMode()
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(if (isXiaomiOrMediaTek) 1000 else 800, 4500, 250, 500)
             .setBackBuffer(60000, true)
@@ -432,6 +445,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val ctrl = WindowInsetsControllerCompat(window, window.decorView)
         ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -627,6 +645,8 @@ class MainActivity : AppCompatActivity() {
         diseqcPort = prefs.getInt("diseqc", 0)
         pipEnabled = prefs.getBoolean("pip_enabled", false)
         powerSaveMode = prefs.getBoolean("power_save", false)
+        aspectMode = prefs.getInt("aspect_mode", 0)
+        prevIdx = prefs.getInt("prev_idx", -1)
         val savedJson = prefs.getString("channels_json", null)
         if (!savedJson.isNullOrEmpty()) {
             try {
@@ -670,6 +690,8 @@ class MainActivity : AppCompatActivity() {
             .putInt("diseqc", diseqcPort)
             .putBoolean("pip_enabled", pipEnabled)
             .putBoolean("power_save", powerSaveMode)
+            .putInt("aspect_mode", aspectMode)
+            .putInt("prev_idx", prevIdx)
             .putString("channels_json", arr.toString())
             .apply()
     }
@@ -920,6 +942,7 @@ class MainActivity : AppCompatActivity() {
                 if (!listOpen) { toggleBanner(); return true }
             }
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_M -> { openSettingsMenu(); return true }
+            KeyEvent.KEYCODE_LAST_CHANNEL, KeyEvent.KEYCODE_B, KeyEvent.KEYCODE_DEL -> { switchToPrevChannel(); return true }
         }
         return super.onKeyDown(keyCode, event)
     }
@@ -939,7 +962,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun tuneChannel(idx: Int) {
         if (channels.isEmpty()) return
-        currentIdx = idx.coerceIn(0, channels.size - 1)
+        val newIdx = idx.coerceIn(0, channels.size - 1)
+        if (newIdx != currentIdx) {
+            prevIdx = currentIdx
+        }
+        currentIdx = newIdx
+        updatePrevChannelBtn()
         saveMemory()
         val ch = channels[currentIdx]
         updateBannerText(ch)
@@ -1000,6 +1028,55 @@ class MainActivity : AppCompatActivity() {
             }
             tvEpgInfo.text = txt
             tvEpgInfo.visibility = View.VISIBLE
+        }
+    }
+
+    private fun aspectLabel(): String = when (aspectMode) {
+        1 -> "Doldur"
+        2 -> "Yakınlaştır"
+        3 -> "Genişlet"
+        else -> "Sığdır"
+    }
+
+    private fun applyAspectMode() {
+        val mode = when (aspectMode) {
+            1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            3 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        if (::playerView.isInitialized) {
+            playerView.resizeMode = mode
+        }
+        if (::btnSetAspect.isInitialized) {
+            btnSetAspect.text = "📐 En-Boy: ${aspectLabel()}"
+        }
+    }
+
+    private fun cycleAspectMode() {
+        aspectMode = (aspectMode + 1) % 4
+        applyAspectMode()
+        saveMemory()
+        Toast.makeText(this, "En-Boy Oranı: ${aspectLabel()}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updatePrevChannelBtn() {
+        if (!::btnSetPrevChannel.isInitialized) return
+        val prev = channels.getOrNull(prevIdx)
+        btnSetPrevChannel.text = if (prev != null && prevIdx != currentIdx) {
+            "↩ Son Kanal: ${prev.num}. ${prev.name}"
+        } else {
+            "↩ Son Kanala Dön"
+        }
+    }
+
+    private fun switchToPrevChannel() {
+        if (prevIdx in channels.indices && prevIdx != currentIdx) {
+            val target = prevIdx
+            tuneChannel(target)
+            closeChList()
+        } else {
+            Toast.makeText(this, "Önceki kanal bulunmuyor", Toast.LENGTH_SHORT).show()
         }
     }
 

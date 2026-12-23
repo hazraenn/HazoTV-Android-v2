@@ -411,6 +411,36 @@
                     android:orientation="vertical">
 
                     <Button
+                        android:id="@+id/btnSetPrevChannel"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="↩ Son Kanala Dön"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
+                        android:id="@+id/btnSetAspect"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="📐 En-Boy: Sığdır"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
                         android:id="@+id/btnSetEpgReminder"
                         android:layout_width="match_parent"
                         android:layout_height="32dp"
