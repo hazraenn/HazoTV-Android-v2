@@ -22,17 +22,30 @@
         android:padding="10dp"
         android:gravity="center_vertical">
 
-        <TextView
-            android:id="@+id/tvBannerLogo"
-            android:layout_width="34dp"
-            android:layout_height="22dp"
-            android:layout_marginEnd="8dp"
-            android:gravity="center"
-            android:text="TV"
-            android:textColor="#FFFFFF"
-            android:textSize="9.5sp"
-            android:textStyle="bold"
-            android:maxLines="1" />
+        <FrameLayout
+            android:layout_width="40dp"
+            android:layout_height="26dp"
+            android:layout_marginEnd="8dp">
+
+            <TextView
+                android:id="@+id/tvBannerLogo"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="TV"
+                android:textColor="#FFFFFF"
+                android:textSize="9.5sp"
+                android:textStyle="bold"
+                android:maxLines="1" />
+
+            <ImageView
+                android:id="@+id/ivBannerLogo"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:scaleType="fitCenter"
+                android:padding="1dp"
+                android:visibility="gone" />
+        </FrameLayout>
 
         <TextView
             android:id="@+id/tvChNum"
@@ -289,22 +302,44 @@
                     android:clickable="true" />
             </LinearLayout>
 
-            <EditText
-                android:id="@+id/etSearchChannel"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="28dp"
                 android:layout_marginBottom="4dp"
-                android:hint="🔍 Kanal ara..."
-                android:textColor="#0F172A"
-                android:textColorHint="#475569"
-                android:textSize="10sp"
-                android:singleLine="true"
-                android:imeOptions="actionSearch"
-                android:paddingStart="8dp"
-                android:paddingEnd="8dp"
-                android:paddingTop="2dp"
-                android:paddingBottom="2dp"
-                android:background="#4DF8FAFC" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <EditText
+                    android:id="@+id/etSearchChannel"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:hint="🔍 Kanal ara..."
+                    android:textColor="#0F172A"
+                    android:textColorHint="#475569"
+                    android:textSize="10sp"
+                    android:singleLine="true"
+                    android:imeOptions="actionSearch"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="6dp"
+                    android:paddingTop="2dp"
+                    android:paddingBottom="2dp"
+                    android:background="#4DF8FAFC" />
+
+                <Button
+                    android:id="@+id/btnListPrev"
+                    android:layout_width="56dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="4dp"
+                    android:text="↩ Son"
+                    android:textSize="8.5sp"
+                    android:textStyle="bold"
+                    android:textColor="#0F172A"
+                    android:background="@android:color/transparent"
+                    android:padding="0dp"
+                    android:focusable="true"
+                    android:clickable="true" />
+            </LinearLayout>
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/rvChannels"
@@ -409,21 +444,6 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
-
-                    <Button
-                        android:id="@+id/btnSetPrevChannel"
-                        android:layout_width="match_parent"
-                        android:layout_height="32dp"
-                        android:layout_marginBottom="3dp"
-                        android:text="↩ Son Kanala Dön"
-                        android:textSize="10sp"
-                        android:gravity="start|center_vertical"
-                        android:paddingStart="10dp"
-                        android:paddingEnd="8dp"
-                        android:textColor="#0F172A"
-                        android:background="@android:color/transparent"
-                        android:focusable="true"
-                        android:clickable="true" />
 
                     <Button
                         android:id="@+id/btnSetAspect"

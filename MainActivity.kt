@@ -19,7 +19,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.util.LruCache
+import android.widget.FrameLayout
+import android.widget.ImageView
+import java.util.concurrent.Executors
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.hardware.usb.UsbDevice
@@ -54,6 +60,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -128,11 +135,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var usbManager: UsbManager
     private var player: ExoPlayer? = null
     private lateinit var infoBanner: LinearLayout
+    private var cutoutLeft = 0
+    private var cutoutTop = 0
+    private var cutoutRight = 0
+    private var cutoutBottom = 0
     private lateinit var chListPanel: LinearLayout
     private lateinit var channelsContainer: LinearLayout
     private lateinit var settingsContainer: LinearLayout
     private lateinit var tvPanelTitle: TextView
     private lateinit var tvBannerLogo: TextView
+    private lateinit var ivBannerLogo: ImageView
     private lateinit var tvChNum: TextView
     private lateinit var tvChName: TextView
     private lateinit var tvTpInfo: TextView
@@ -146,7 +158,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSearchChannel: EditText
     private lateinit var btnSetSleep: Button
     private lateinit var btnSetAspect: Button
-    private lateinit var btnSetPrevChannel: Button
+    private lateinit var btnListPrev: Button
+    private val logoCache = LruCache<String, Bitmap>(120)
+    private val logoFailed = HashSet<String>()
+    private val logoInFlight = HashSet<String>()
+    private val logoExecutor = Executors.newFixedThreadPool(3)
     private lateinit var playerView: PlayerView
     private lateinit var adapter: ChannelAdapter
     private lateinit var gestureDetector: GestureDetector
@@ -235,6 +251,7 @@ class MainActivity : AppCompatActivity() {
         settingsContainer = findViewById(R.id.settingsContainer)
         tvPanelTitle = findViewById(R.id.tvPanelTitle)
         tvBannerLogo = findViewById(R.id.tvBannerLogo)
+        ivBannerLogo = findViewById(R.id.ivBannerLogo)
         tvChNum = findViewById(R.id.tvChNum)
         tvChName = findViewById(R.id.tvChName)
         tvTpInfo = findViewById(R.id.tvTpInfo)
@@ -248,9 +265,22 @@ class MainActivity : AppCompatActivity() {
         etSearchChannel = findViewById(R.id.etSearchChannel)
         btnSetSleep = findViewById(R.id.btnSetSleep)
         btnSetAspect = findViewById(R.id.btnSetAspect)
-        btnSetPrevChannel = findViewById(R.id.btnSetPrevChannel)
+        btnListPrev = findViewById(R.id.btnListPrev)
 
         applyResponsiveLayout()
+        val rootView = findViewById<View>(R.id.rootContainer)
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { _, insets ->
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            if (cut.left != cutoutLeft || cut.top != cutoutTop || cut.right != cutoutRight || cut.bottom != cutoutBottom) {
+                cutoutLeft = cut.left
+                cutoutTop = cut.top
+                cutoutRight = cut.right
+                cutoutBottom = cut.bottom
+                applyResponsiveLayout()
+            }
+            insets
+        }
+        ViewCompat.requestApplyInsets(rootView)
         loadMemory()
         refreshVisibleList()
         updatePrevChannelBtn()
@@ -258,7 +288,7 @@ class MainActivity : AppCompatActivity() {
         for (bid in intArrayOf(
             R.id.btnCloseList, R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k, R.id.btnFilterFav,
             R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu,
-            R.id.btnBackToChannels, R.id.btnSetPrevChannel, R.id.btnSetAspect, R.id.btnSetEpgReminder, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetPip,
+            R.id.btnBackToChannels, R.id.btnListPrev, R.id.btnSetAspect, R.id.btnSetEpgReminder, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetPip,
             R.id.btnSetTkgs, R.id.btnSetScan, R.id.btnSetSort, R.id.btnSetHazoList, R.id.btnSetMultiSat,
             R.id.btnSetSync, R.id.btnSetPowerSave, R.id.btnSetSleep,
             R.id.btnSetAntenna, R.id.btnSetReset, R.id.btnSetReconnect, R.id.btnSetDiag
@@ -294,7 +324,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnListJump).setOnClickListener { showJumpSlotDialog(currentIdx) }
         findViewById<Button>(R.id.btnListMenu).setOnClickListener { showSettingsTab() }
         findViewById<Button>(R.id.btnBackToChannels).setOnClickListener { showChannelsTab() }
-        btnSetPrevChannel.setOnClickListener { switchToPrevChannel() }
+        btnListPrev.setOnClickListener { switchToPrevChannel() }
         btnSetAspect.setOnClickListener { cycleAspectMode() }
         findViewById<Button>(R.id.btnSetEpgReminder).setOnClickListener { showEpgReminderDialog() }
         tvEpgInfo.setOnClickListener { showEpgReminderDialog() }
@@ -535,6 +565,18 @@ class MainActivity : AppCompatActivity() {
                 tvTpInfo.textSize = 13f
             }
         }
+        panelLp.setMargins(
+            panelLp.leftMargin + cutoutLeft,
+            panelLp.topMargin + cutoutTop,
+            panelLp.rightMargin + cutoutRight,
+            panelLp.bottomMargin + cutoutBottom
+        )
+        bannerLp.setMargins(
+            bannerLp.leftMargin + cutoutLeft,
+            bannerLp.topMargin + cutoutTop,
+            bannerLp.rightMargin + cutoutRight,
+            bannerLp.bottomMargin + cutoutBottom
+        )
         chListPanel.layoutParams = panelLp
         infoBanner.layoutParams = bannerLp
     }
@@ -708,7 +750,7 @@ class MainActivity : AppCompatActivity() {
         refreshVisibleList()
         adapter.notifyDataSetChanged()
         rvChannels.scrollToPosition(target.coerceIn(0, (visibleChannels.size - 1).coerceAtLeast(0)))
-        applyChannelLogo(tvBannerLogo, ch.name)
+        applyChannelLogo(tvBannerLogo, ivBannerLogo, ch.name)
         tvChNum.text = "%04d".format(ch.num)
     }
 
@@ -1061,13 +1103,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updatePrevChannelBtn() {
-        if (!::btnSetPrevChannel.isInitialized) return
+        if (!::btnListPrev.isInitialized) return
         val prev = channels.getOrNull(prevIdx)
-        btnSetPrevChannel.text = if (prev != null && prevIdx != currentIdx) {
-            "↩ Son Kanal: ${prev.num}. ${prev.name}"
+        btnListPrev.text = if (prev != null && prevIdx != currentIdx) {
+            "↩ ${prev.num}"
         } else {
-            "↩ Son Kanala Dön"
+            "↩ Son"
         }
+        btnListPrev.contentDescription = prev?.let { "Son kanal: ${it.num}. ${it.name}" } ?: "Son kanala dön"
     }
 
     private fun switchToPrevChannel() {
@@ -1221,6 +1264,7 @@ class MainActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(sleepTickRun)
         uiHandler.removeCallbacks(epgReminderRun)
         stopSyncServer()
+        try { logoExecutor.shutdownNow() } catch (_: Exception) {}
         super.onDestroy()
         try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
         player?.release()
@@ -1716,7 +1760,71 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyChannelLogo(tv: TextView, chName: String) {
+    private fun getRealLogoUrls(chName: String): List<String> {
+        val n = normalizeTr(chName)
+        val slug = when {
+            n.contains("TRT 1") -> "trt-1-tr.png"
+            n.contains("TRT HABER") -> "trt-haber-tr.png"
+            n.contains("TRT MUZIK") -> "trt-muzik-tr.png"
+            n.contains("TRT COCUK") -> "trt-cocuk-tr.png"
+            n.contains("TRT 4K") -> "trt-4k-tr.png"
+            n.contains("TRT SPOR YILDIZ") -> "trt-spor-yildiz-tr.png"
+            n.contains("TRT SPOR") -> "trt-spor-tr.png"
+            n.contains("TRT BELGESEL") -> "trt-belgesel-tr.png"
+            n.contains("TRT TURK") -> "trt-turk-tr.png"
+            n.contains("TRT AVAZ") -> "trt-avaz-tr.png"
+            n.contains("TRT KURDI") -> "trt-kurdi-tr.png"
+            n.contains("TRT WORLD") -> "trt-world-tr.png"
+            n.contains("KANAL 7") -> "kanal-7-tr.png"
+            n.startsWith("NOW") || n.contains("FOX") -> "now-tr.png"
+            n.contains("KANAL D") -> "kanal-d-tr.png"
+            n.contains("STAR") -> "star-tv-tr.png"
+            n.contains("SHOW MAX") -> "show-max-tr.png"
+            n.contains("SHOW TURK") -> "show-turk-tr.png"
+            n.contains("SHOW") -> "show-tv-tr.png"
+            n.contains("ATV AVRUPA") -> "atv-avrupa-tr.png"
+            n.startsWith("ATV") -> "atv-tr.png"
+            n.contains("A HABER") -> "a-haber-tr.png"
+            n.contains("A SPOR") -> "a-spor-tr.png"
+            n.contains("A PARA") -> "a-para-tr.png"
+            n.contains("A NEWS") -> "a-news-tr.png"
+            n.startsWith("A2") -> "a2-tr.png"
+            n.contains("TGRT HABER") -> "tgrt-haber-tr.png"
+            n.contains("TGRT EU") -> "tgrt-eu-tr.png"
+            n.contains("TGRT") -> "tgrt-belgesel-tr.png"
+            n.contains("CNN") -> "cnn-turk-tr.png"
+            n.contains("TV 2") || n.contains("TEVE") -> "teve2-tr.png"
+            n.contains("360") -> "360-tr.png"
+            n.contains("BEYAZ") -> "beyaz-tv-tr.png"
+            n.contains("TLC") -> "tlc-tr.png"
+            n.contains("DMAX") -> "dmax-tr.png"
+            n.contains("CARTOON") -> "cartoon-network-tr.png"
+            n.contains("MINIKA COCUK") -> "minika-cocuk-tr.png"
+            n.contains("MINIKA GO") -> "minika-go-tr.png"
+            n.contains("TV8 5") || n.contains("TV85") -> "tv8-5-tr.png"
+            n.contains("TV8") || n.contains("TV 8") -> "tv8-tr.png"
+            n.contains("NTV") -> "ntv-tr.png"
+            n.contains("HABERTURK") -> "haberturk-tr.png"
+            n.contains("HALK") -> "halk-tv-tr.png"
+            n.contains("SOZCU") -> "sozcu-tv-tr.png"
+            n.contains("BLOOMBERG") -> "bloomberg-ht-tr.png"
+            n.contains("TELE 1") || n.contains("TELE1") -> "tele1-tr.png"
+            n.contains("ULKE") -> "ulke-tv-tr.png"
+            n.contains("24 TV") || n == "24" -> "24-tr.png"
+            n.contains("HABER GLOBAL") -> "haber-global-tr.png"
+            n.contains("DIYANET") -> "diyanet-tv-tr.png"
+            else -> return emptyList()
+        }
+        val urls = mutableListOf(
+            "https://raw.githubusercontent.com/GitLatte/m3ueditor/refs/heads/site/images/kanal-gorselleri/turkiye/$slug",
+            "https://raw.githubusercontent.com/tv-logo/tv-logos/main/countries/turkey/$slug"
+        )
+        if (slug == "teve2-tr.png") urls.add("https://www.lyngsat.com/logo/tv/tt/teve_2_tr.png")
+        if (slug == "trt-1-tr.png") urls.add("https://www.lyngsat.com/logo/tv/tt/trt-1-tr.png")
+        return urls
+    }
+
+    private fun applyChannelLogo(tv: TextView, iv: ImageView, chName: String) {
         val (abbr, color) = getChannelBrand(chName)
         tv.text = abbr
         tv.background = GradientDrawable().apply {
@@ -1724,6 +1832,80 @@ class MainActivity : AppCompatActivity() {
             cornerRadius = dp(5f).toFloat()
             setColor(color)
             setStroke(dp(1f), Color.parseColor("#AAFFFFFF"))
+        }
+
+        val urls = getRealLogoUrls(chName)
+        if (urls.isEmpty()) {
+            iv.tag = null
+            iv.visibility = View.GONE
+            tv.visibility = View.VISIBLE
+            return
+        }
+        val key = urls.first().substringAfterLast("/")
+        iv.tag = key
+
+        val mem = logoCache.get(key)
+        if (mem != null) {
+            iv.setImageBitmap(mem)
+            iv.visibility = View.VISIBLE
+            tv.visibility = View.INVISIBLE
+            return
+        }
+
+        val diskFile = File(File(cacheDir, "picons"), key)
+        if (diskFile.exists()) {
+            val bmp = try { BitmapFactory.decodeFile(diskFile.absolutePath) } catch (_: Exception) { null }
+            if (bmp != null) {
+                logoCache.put(key, bmp)
+                iv.setImageBitmap(bmp)
+                iv.visibility = View.VISIBLE
+                tv.visibility = View.INVISIBLE
+                return
+            }
+        }
+
+        iv.visibility = View.GONE
+        tv.visibility = View.VISIBLE
+        if (logoFailed.contains(key)) return
+        synchronized(logoInFlight) {
+            if (!logoInFlight.add(key)) return
+        }
+        logoExecutor.execute {
+            var loaded: Bitmap? = null
+            for (u in urls) {
+                try {
+                    val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 3500
+                        readTimeout = 3500
+                        setRequestProperty("User-Agent", "HazoTV-Android")
+                    }
+                    if (conn.responseCode == 200) {
+                        val raw = conn.inputStream.use { it.readBytes() }
+                        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                        if (bmp != null) {
+                            val dir = File(cacheDir, "picons").apply { mkdirs() }
+                            try { File(dir, key).writeBytes(raw) } catch (_: Exception) {}
+                            loaded = bmp
+                            conn.disconnect()
+                            break
+                        }
+                    }
+                    conn.disconnect()
+                } catch (_: Exception) {}
+            }
+            synchronized(logoInFlight) { logoInFlight.remove(key) }
+            if (loaded != null) {
+                logoCache.put(key, loaded)
+                uiHandler.post {
+                    if (iv.tag == key) {
+                        iv.setImageBitmap(loaded)
+                        iv.visibility = View.VISIBLE
+                        tv.visibility = View.INVISIBLE
+                    }
+                }
+            } else {
+                logoFailed.add(key)
+            }
         }
     }
 
@@ -1781,7 +1963,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class ChannelAdapter : RecyclerView.Adapter<ChannelAdapter.VH>() {
-        inner class VH(val row: LinearLayout, val logo: TextView, val tv: TextView) : RecyclerView.ViewHolder(row)
+        inner class VH(val row: LinearLayout, val logo: TextView, val logoIv: ImageView, val tv: TextView) : RecyclerView.ViewHolder(row)
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val rowH = when (deviceKind) {
                 DeviceKind.PHONE -> dp(27f)
@@ -1799,16 +1981,27 @@ class MainActivity : AppCompatActivity() {
             val mPx = if (deviceKind == DeviceKind.PHONE) dp(2f) else dp(3f)
             val pH = if (deviceKind == DeviceKind.PHONE) dp(7f) else dp(10f)
 
-            val logo = TextView(parent.context).apply {
+            val logoBox = FrameLayout(parent.context).apply {
                 layoutParams = LinearLayout.LayoutParams(logoW, logoH).apply {
                     marginEnd = dp(6f)
                 }
+            }
+            val logo = TextView(parent.context).apply {
+                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 gravity = Gravity.CENTER
                 maxLines = 1
                 textSize = logoSp
                 setTextColor(Color.WHITE)
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
             }
+            val logoIv = ImageView(parent.context).apply {
+                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(1f), dp(1f), dp(1f), dp(1f))
+                visibility = View.GONE
+            }
+            logoBox.addView(logo)
+            logoBox.addView(logoIv)
             val tv = TextView(parent.context).apply {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 gravity = Gravity.CENTER_VERTICAL
@@ -1827,20 +2020,20 @@ class MainActivity : AppCompatActivity() {
                 background = makeGlassSelector()
                 isFocusable = true
                 isClickable = true
-                addView(logo)
+                addView(logoBox)
                 addView(tv)
                 setOnFocusChangeListener { _, hasFocus ->
                     tv.setTextColor(if (hasFocus) Color.WHITE else Color.parseColor("#0F172A"))
                 }
             }
-            return VH(row, logo, tv)
+            return VH(row, logo, logoIv, tv)
         }
         override fun getItemCount() = visibleChannels.size
         override fun onBindViewHolder(holder: VH, position: Int) {
             val ch = visibleChannels[position]
             val active = (channels.getOrNull(currentIdx)?.sid == ch.sid && channels.getOrNull(currentIdx)?.num == ch.num)
             val favMark = if (ch.fav.isNotEmpty()) "★ " else ""
-            applyChannelLogo(holder.logo, ch.name)
+            applyChannelLogo(holder.logo, holder.logoIv, ch.name)
             holder.tv.text = "%s%s%04d  %s  [%s]".format(if (active) "▶ " else "", favMark, ch.num, ch.name, ch.tag)
             holder.row.setOnClickListener {
                 val realIdx = channels.indexOfFirst { it.num == ch.num && it.sid == ch.sid }
