@@ -528,8 +528,10 @@ class MainActivity : AppCompatActivity() {
                 panelLp.width = w
                 panelLp.setMargins(dp(8f), dp(6f), dp(8f), dp(6f))
                 chListPanel.setPadding(dp(7f), dp(6f), dp(7f), dp(5f))
-                bannerLp.setMargins(dp(14f), dp(6f), dp(14f), dp(6f))
-                infoBanner.setPadding(dp(8f), dp(4f), dp(10f), dp(4f))
+                bannerLp.width = (dm.widthPixels * 0.62f).toInt().coerceIn(dp(360f), dp(500f))
+                bannerLp.setMargins(dp(10f), dp(6f), dp(10f), dp(6f))
+                infoBanner.setPadding(dp(12f), dp(6f), dp(14f), dp(6f))
+                findViewById<View>(R.id.signalCol).layoutParams.width = dp(122f)
                 tvChNum.textSize = 14.5f
                 tvChNum.setPadding(0, 0, dp(8f), 0)
                 tvChName.textSize = 11.5f
@@ -571,12 +573,22 @@ class MainActivity : AppCompatActivity() {
             panelLp.rightMargin + cutoutRight,
             panelLp.bottomMargin + cutoutBottom
         )
-        bannerLp.setMargins(
-            bannerLp.leftMargin + cutoutLeft,
-            bannerLp.topMargin + cutoutTop,
-            bannerLp.rightMargin + cutoutRight,
-            bannerLp.bottomMargin + cutoutBottom
-        )
+        val symSide = maxOf(cutoutLeft, cutoutRight)
+        if (deviceKind == DeviceKind.PHONE) {
+            bannerLp.setMargins(
+                dp(8f) + symSide,
+                bannerLp.topMargin + cutoutTop,
+                dp(8f) + symSide,
+                bannerLp.bottomMargin + cutoutBottom
+            )
+        } else {
+            bannerLp.setMargins(
+                bannerLp.leftMargin + cutoutLeft,
+                bannerLp.topMargin + cutoutTop,
+                bannerLp.rightMargin + cutoutRight,
+                bannerLp.bottomMargin + cutoutBottom
+            )
+        }
         chListPanel.layoutParams = panelLp
         infoBanner.layoutParams = bannerLp
     }
@@ -1845,7 +1857,14 @@ class MainActivity : AppCompatActivity() {
         iv.tag = key
 
         val mem = logoCache.get(key)
+        val darkLogoBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(5f).toFloat()
+            setColor(Color.parseColor("#E60F172A"))
+            setStroke(dp(1f), Color.parseColor("#88FFFFFF"))
+        }
         if (mem != null) {
+            iv.background = darkLogoBg
             iv.setImageBitmap(mem)
             iv.visibility = View.VISIBLE
             tv.visibility = View.INVISIBLE
@@ -1857,6 +1876,7 @@ class MainActivity : AppCompatActivity() {
             val bmp = try { BitmapFactory.decodeFile(diskFile.absolutePath) } catch (_: Exception) { null }
             if (bmp != null) {
                 logoCache.put(key, bmp)
+                iv.background = darkLogoBg
                 iv.setImageBitmap(bmp)
                 iv.visibility = View.VISIBLE
                 tv.visibility = View.INVISIBLE
@@ -1898,6 +1918,7 @@ class MainActivity : AppCompatActivity() {
                 logoCache.put(key, loaded)
                 uiHandler.post {
                     if (iv.tag == key) {
+                        iv.background = darkLogoBg
                         iv.setImageBitmap(loaded)
                         iv.visibility = View.VISIBLE
                         tv.visibility = View.INVISIBLE
