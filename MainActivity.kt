@@ -60,6 +60,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -135,6 +136,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var usbManager: UsbManager
     private var player: ExoPlayer? = null
     private lateinit var infoBanner: LinearLayout
+    private lateinit var btnCenterPlayPause: Button
     private var cutoutLeft = 0
     private var cutoutTop = 0
     private var cutoutRight = 0
@@ -167,7 +169,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: ChannelAdapter
     private lateinit var gestureDetector: GestureDetector
     private val uiHandler = Handler(Looper.getMainLooper())
-    private val hideBannerRun = Runnable { infoBanner.visibility = View.GONE }
+    private val hideBannerRun = Runnable {
+        infoBanner.visibility = View.GONE
+        if (player?.playWhenReady != false) {
+            btnCenterPlayPause.visibility = View.GONE
+        }
+    }
     private val sleepTickRun = object : Runnable {
         override fun run() {
             if (sleepRemainingMin <= 0) return
@@ -246,6 +253,14 @@ class MainActivity : AppCompatActivity() {
         detectDeviceKind()
 
         infoBanner = findViewById(R.id.infoBanner)
+        btnCenterPlayPause = findViewById<Button>(R.id.btnCenterPlayPause).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#9CF8FAFC"))
+                setStroke(dp(1.5f), Color.parseColor("#D9FFFFFF"))
+            }
+            setOnClickListener { togglePlayPause() }
+        }
         chListPanel = findViewById(R.id.chListPanel)
         channelsContainer = findViewById(R.id.channelsContainer)
         settingsContainer = findViewById(R.id.settingsContainer)
@@ -459,6 +474,12 @@ class MainActivity : AppCompatActivity() {
                     if (dx > 0) openChList() else closeChList()
                     return true
                 } else if (abs(dy) > 80 && chListPanel.visibility != View.VISIBLE) {
+                    val topGuard = dp(60f).toFloat()
+                    val bottomGuard = resources.displayMetrics.heightPixels - dp(44f).toFloat()
+                    // Ignore swipes starting at the top (Quick Settings) or bottom (system nav gesture) edge
+                    if (e1.y < topGuard || e1.y > bottomGuard) {
+                        return false
+                    }
                     stepChannel(if (dy < 0) 1 else -1)
                     return true
                 }
@@ -616,6 +637,7 @@ class MainActivity : AppCompatActivity() {
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         if (!inPip && !driver.isRecording) {
             uiHandler.removeCallbacks(epgRefreshRun)
+            player?.playWhenReady = false
             player?.pause()
             if (driver.streaming) driver.stopStreamServer()
         }
@@ -1060,18 +1082,51 @@ class MainActivity : AppCompatActivity() {
 
     private fun openChList() {
         infoBanner.visibility = View.GONE
+        btnCenterPlayPause.visibility = View.GONE
         chListPanel.visibility = View.VISIBLE
         showChannelsTab()
         adapter.notifyDataSetChanged()
         rvChannels.requestFocus()
     }
     private fun closeChList() { chListPanel.visibility = View.GONE }
-    private fun toggleBanner() { if (infoBanner.visibility == View.VISIBLE) infoBanner.visibility = View.GONE else showBannerBriefly() }
+    private fun updateCenterPlayPauseIcon() {
+        if (!::btnCenterPlayPause.isInitialized) return
+        val playing = player?.playWhenReady ?: true
+        btnCenterPlayPause.text = if (playing) "⏸" else "▶"
+    }
+
+    private fun togglePlayPause() {
+        val p = player ?: return
+        val willPlay = !p.playWhenReady
+        p.playWhenReady = willPlay
+        updateCenterPlayPauseIcon()
+        if (willPlay) {
+            showBannerBriefly()
+        } else {
+            uiHandler.removeCallbacks(hideBannerRun)
+            btnCenterPlayPause.visibility = View.VISIBLE
+            infoBanner.visibility = View.VISIBLE
+        }
+    }
+
+    private fun toggleBanner() {
+        if (infoBanner.visibility == View.VISIBLE && player?.playWhenReady != false) {
+            infoBanner.visibility = View.GONE
+            btnCenterPlayPause.visibility = View.GONE
+        } else {
+            showBannerBriefly()
+        }
+    }
+
     private fun showBannerBriefly() {
         if (chListPanel.visibility == View.VISIBLE) return
+        updateCenterPlayPauseIcon()
         infoBanner.visibility = View.VISIBLE
+        btnCenterPlayPause.visibility = View.VISIBLE
         uiHandler.removeCallbacks(hideBannerRun)
-        uiHandler.postDelayed(hideBannerRun, 4500)
+        if (player?.playWhenReady != false) {
+            uiHandler.postDelayed(hideBannerRun, 4500)
+        }
     }
 
 
@@ -1276,6 +1331,15 @@ class MainActivity : AppCompatActivity() {
         if (isInPictureInPictureMode) {
             infoBanner.visibility = View.GONE
             chListPanel.visibility = View.GONE
+            btnCenterPlayPause.visibility = View.GONE
+        } else if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            uiHandler.removeCallbacks(epgRefreshRun)
+            player?.playWhenReady = false
+            player?.pause()
+            player?.stop()
+            if (!driver.isRecording && driver.streaming) {
+                driver.stopStreamServer()
+            }
         }
     }
 
