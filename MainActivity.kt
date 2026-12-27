@@ -21,7 +21,13 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.util.LruCache
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -254,11 +260,8 @@ class MainActivity : AppCompatActivity() {
 
         infoBanner = findViewById(R.id.infoBanner)
         btnCenterPlayPause = findViewById<Button>(R.id.btnCenterPlayPause).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#9CF8FAFC"))
-                setStroke(dp(1.5f), Color.parseColor("#D9FFFFFF"))
-            }
+            text = ""
+            background = makePlayPauseDrawable(true)
             setOnClickListener { togglePlayPause() }
         }
         chListPanel = findViewById(R.id.chListPanel)
@@ -1089,10 +1092,62 @@ class MainActivity : AppCompatActivity() {
         rvChannels.requestFocus()
     }
     private fun closeChList() { chListPanel.visibility = View.GONE }
+    private fun makePlayPauseDrawable(isPlaying: Boolean): Drawable = object : Drawable() {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#A8F8FAFC")
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E6FFFFFF")
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.5f).toFloat()
+        }
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            style = Paint.Style.FILL
+        }
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val r = minOf(b.width(), b.height()) / 2f - strokePaint.strokeWidth
+            canvas.drawCircle(cx, cy, r, bgPaint)
+            canvas.drawCircle(cx, cy, r, strokePaint)
+
+            if (isPlaying) {
+                // Two symmetrical vertical bars (Pause)
+                val barW = r * 0.24f
+                val barH = r * 0.78f
+                val gap = r * 0.22f
+                val cr = barW * 0.35f
+                canvas.drawRoundRect(cx - gap / 2f - barW, cy - barH / 2f, cx - gap / 2f, cy + barH / 2f, cr, cr, iconPaint)
+                canvas.drawRoundRect(cx + gap / 2f, cy - barH / 2f, cx + gap / 2f + barW, cy + barH / 2f, cr, cr, iconPaint)
+            } else {
+                // Optically centered equilateral Play triangle (shifted slightly right for visual balance)
+                val h = r * 0.80f
+                val w = h * 0.86f
+                val leftX = cx - w * 0.38f
+                val rightX = leftX + w
+                val path = Path().apply {
+                    moveTo(leftX, cy - h / 2f)
+                    lineTo(leftX, cy + h / 2f)
+                    lineTo(rightX, cy)
+                    close()
+                }
+                canvas.drawPath(path, iconPaint)
+            }
+        }
+        override fun setAlpha(alpha: Int) { bgPaint.alpha = alpha; strokePaint.alpha = alpha; iconPaint.alpha = alpha }
+        override fun setColorFilter(cf: ColorFilter?) { iconPaint.colorFilter = cf }
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
     private fun updateCenterPlayPauseIcon() {
         if (!::btnCenterPlayPause.isInitialized) return
         val playing = player?.playWhenReady ?: true
-        btnCenterPlayPause.text = if (playing) "⏸" else "▶"
+        btnCenterPlayPause.text = ""
+        btnCenterPlayPause.background = makePlayPauseDrawable(playing)
     }
 
     private fun togglePlayPause() {

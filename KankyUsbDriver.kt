@@ -1266,8 +1266,13 @@ class KankyUsbDriver(private val context: Context) {
                     val nameLen = acc[j + 5].toInt() and 0xFF
                     if (nameLen > 0 && j + 6 + nameLen <= dend) {
                         val raw = acc.copyOfRange(j + 6, j + 6 + nameLen)
-                        val start = if (raw.isNotEmpty() && (raw[0].toInt() and 0xFF) < 0x20) 1 else 0
-                        val title = String(raw, start, raw.size - start, iso).trim()
+                        val first = if (raw.isNotEmpty()) raw[0].toInt() and 0xFF else 0x20
+                        val start = if (first < 0x20) 1 else 0
+                        val cs = if (first == 0x15) Charsets.UTF_8 else iso
+                        var title = String(raw, start, raw.size - start, cs).trim()
+                        if (first != 0x15 && (title.contains("Å") || title.contains("Ã"))) {
+                            try { title = String(raw, start, raw.size - start, Charsets.UTF_8).trim() } catch (_: Exception) {}
+                        }
                         if (title.isNotEmpty()) {
                             if (secNum == 0) {
                                 nowMap[sid] = title
