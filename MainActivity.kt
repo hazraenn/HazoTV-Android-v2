@@ -127,6 +127,7 @@ class MainActivity : AppCompatActivity() {
     private var currentIdx = 0
     private var prevIdx = -1
     private var aspectMode = 0
+    private var seekStepSec = 10
     private var lnbLow = 9750
     private var lnbHigh = 10600
     private var diseqcPort = 0
@@ -142,7 +143,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var usbManager: UsbManager
     private var player: ExoPlayer? = null
     private lateinit var infoBanner: LinearLayout
+    private lateinit var centerControlsRow: LinearLayout
+    private lateinit var btnCenterRewind: Button
     private lateinit var btnCenterPlayPause: Button
+    private lateinit var btnCenterForward: Button
+    private lateinit var btnBannerLive: Button
     private var cutoutLeft = 0
     private var cutoutTop = 0
     private var cutoutRight = 0
@@ -166,6 +171,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSearchChannel: EditText
     private lateinit var btnSetSleep: Button
     private lateinit var btnSetAspect: Button
+    private lateinit var btnSetSeekStep: Button
+    private lateinit var btnSetTimeshift: Button
     private lateinit var btnListPrev: Button
     private val logoCache = LruCache<String, Bitmap>(120)
     private val logoFailed = HashSet<String>()
@@ -178,7 +185,7 @@ class MainActivity : AppCompatActivity() {
     private val hideBannerRun = Runnable {
         infoBanner.visibility = View.GONE
         if (player?.playWhenReady != false) {
-            btnCenterPlayPause.visibility = View.GONE
+            centerControlsRow.visibility = View.GONE
         }
     }
     private val sleepTickRun = object : Runnable {
@@ -259,10 +266,30 @@ class MainActivity : AppCompatActivity() {
         detectDeviceKind()
 
         infoBanner = findViewById(R.id.infoBanner)
+        centerControlsRow = findViewById(R.id.centerControlsRow)
+        btnCenterRewind = findViewById<Button>(R.id.btnCenterRewind).apply {
+            text = ""
+            background = makeSeekDrawable(false, seekStepSec)
+            setOnClickListener { seekRelative(-seekStepSec) }
+        }
         btnCenterPlayPause = findViewById<Button>(R.id.btnCenterPlayPause).apply {
             text = ""
             background = makePlayPauseDrawable(true)
             setOnClickListener { togglePlayPause() }
+        }
+        btnCenterForward = findViewById<Button>(R.id.btnCenterForward).apply {
+            text = ""
+            background = makeSeekDrawable(true, seekStepSec)
+            setOnClickListener { seekRelative(seekStepSec) }
+        }
+        btnBannerLive = findViewById<Button>(R.id.btnBannerLive).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10f).toFloat()
+                setColor(Color.parseColor("#B8F8FAFC"))
+                setStroke(dp(1f), Color.parseColor("#DC2626"))
+            }
+            setOnClickListener { jumpToLiveEdge() }
         }
         chListPanel = findViewById(R.id.chListPanel)
         channelsContainer = findViewById(R.id.channelsContainer)
@@ -291,6 +318,8 @@ class MainActivity : AppCompatActivity() {
         }
         btnSetSleep = findViewById(R.id.btnSetSleep)
         btnSetAspect = findViewById(R.id.btnSetAspect)
+        btnSetSeekStep = findViewById(R.id.btnSetSeekStep)
+        btnSetTimeshift = findViewById(R.id.btnSetTimeshift)
         btnListPrev = findViewById(R.id.btnListPrev)
 
         applyResponsiveLayout()
@@ -308,13 +337,14 @@ class MainActivity : AppCompatActivity() {
         }
         ViewCompat.requestApplyInsets(rootView)
         loadMemory()
+        updateSeekStepUi()
         refreshVisibleList()
         updatePrevChannelBtn()
 
         for (bid in intArrayOf(
             R.id.btnCloseList, R.id.btnFilterAll, R.id.btnFilterFhd, R.id.btnFilterHd, R.id.btnFilter4k, R.id.btnFilterFav,
             R.id.btnListUp, R.id.btnListDown, R.id.btnListJump, R.id.btnListMenu,
-            R.id.btnBackToChannels, R.id.btnListPrev, R.id.btnSetAspect, R.id.btnSetEpgReminder, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetPip,
+            R.id.btnBackToChannels, R.id.btnListPrev, R.id.btnSetAspect, R.id.btnSetEpgReminder, R.id.btnSetAudioSub, R.id.btnSetRec, R.id.btnSetTimeshift, R.id.btnSetSeekStep, R.id.btnSetPip,
             R.id.btnSetTkgs, R.id.btnSetScan, R.id.btnSetSort, R.id.btnSetHazoList, R.id.btnSetMultiSat,
             R.id.btnSetSync, R.id.btnSetPowerSave, R.id.btnSetSleep,
             R.id.btnSetAntenna, R.id.btnSetReset, R.id.btnSetReconnect, R.id.btnSetDiag
@@ -356,7 +386,8 @@ class MainActivity : AppCompatActivity() {
         tvEpgInfo.setOnClickListener { showEpgReminderDialog() }
         findViewById<Button>(R.id.btnSetAudioSub).setOnClickListener { showAudioSubtitleDialog() }
         findViewById<Button>(R.id.btnSetRec).setOnClickListener { toggleRecording() }
-        findViewById<Button>(R.id.btnSetTimeshift).setOnClickListener { showTimeshiftDialog() }
+        btnSetTimeshift.setOnClickListener { showTimeshiftDialog() }
+        btnSetSeekStep.setOnClickListener { showSeekStepDialog() }
         findViewById<Button>(R.id.btnSetPip).apply {
             text = if (pipEnabled) "🖼 PiP Pencere: Açık" else "🖼 PiP Pencere: Kapalı"
             setOnClickListener {
@@ -733,6 +764,7 @@ class MainActivity : AppCompatActivity() {
         pipEnabled = prefs.getBoolean("pip_enabled", false)
         powerSaveMode = prefs.getBoolean("power_save", false)
         aspectMode = prefs.getInt("aspect_mode", 0)
+        seekStepSec = prefs.getInt("seek_step_sec", 10).let { if (it in listOf(5, 10, 15, 20)) it else 10 }
         prevIdx = prefs.getInt("prev_idx", -1)
         val savedJson = prefs.getString("channels_json", null)
         if (!savedJson.isNullOrEmpty()) {
@@ -778,6 +810,7 @@ class MainActivity : AppCompatActivity() {
             .putBoolean("pip_enabled", pipEnabled)
             .putBoolean("power_save", powerSaveMode)
             .putInt("aspect_mode", aspectMode)
+            .putInt("seek_step_sec", seekStepSec)
             .putInt("prev_idx", prevIdx)
             .putString("channels_json", arr.toString())
             .apply()
@@ -1085,7 +1118,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openChList() {
         infoBanner.visibility = View.GONE
-        btnCenterPlayPause.visibility = View.GONE
+        centerControlsRow.visibility = View.GONE
         chListPanel.visibility = View.VISIBLE
         showChannelsTab()
         adapter.notifyDataSetChanged()
@@ -1159,7 +1192,7 @@ class MainActivity : AppCompatActivity() {
             showBannerBriefly()
         } else {
             uiHandler.removeCallbacks(hideBannerRun)
-            btnCenterPlayPause.visibility = View.VISIBLE
+            centerControlsRow.visibility = View.VISIBLE
             infoBanner.visibility = View.VISIBLE
         }
     }
@@ -1167,7 +1200,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleBanner() {
         if (infoBanner.visibility == View.VISIBLE && player?.playWhenReady != false) {
             infoBanner.visibility = View.GONE
-            btnCenterPlayPause.visibility = View.GONE
+            centerControlsRow.visibility = View.GONE
         } else {
             showBannerBriefly()
         }
@@ -1177,11 +1210,147 @@ class MainActivity : AppCompatActivity() {
         if (chListPanel.visibility == View.VISIBLE) return
         updateCenterPlayPauseIcon()
         infoBanner.visibility = View.VISIBLE
-        btnCenterPlayPause.visibility = View.VISIBLE
+        centerControlsRow.visibility = View.VISIBLE
         uiHandler.removeCallbacks(hideBannerRun)
         if (player?.playWhenReady != false) {
             uiHandler.postDelayed(hideBannerRun, 4500)
         }
+    }
+
+    private fun makeSeekDrawable(isForward: Boolean, seconds: Int): Drawable = object : Drawable() {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#A8F8FAFC")
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E6FFFFFF")
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.5f).toFloat()
+        }
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            style = Paint.Style.FILL
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val r = minOf(b.width(), b.height()) / 2f - strokePaint.strokeWidth
+            canvas.drawCircle(cx, cy, r, bgPaint)
+            canvas.drawCircle(cx, cy, r, strokePaint)
+
+            // Crisp double chevron arrows in upper half
+            val triCy = cy - r * 0.22f
+            val h = r * 0.44f
+            val w = h * 0.80f
+            if (isForward) {
+                val p1 = Path().apply {
+                    moveTo(cx - w * 0.92f, triCy - h / 2f)
+                    lineTo(cx - w * 0.92f, triCy + h / 2f)
+                    lineTo(cx - w * 0.06f, triCy)
+                    close()
+                }
+                val p2 = Path().apply {
+                    moveTo(cx + w * 0.06f, triCy - h / 2f)
+                    lineTo(cx + w * 0.06f, triCy + h / 2f)
+                    lineTo(cx + w * 0.92f, triCy)
+                    close()
+                }
+                canvas.drawPath(p1, iconPaint)
+                canvas.drawPath(p2, iconPaint)
+            } else {
+                val p1 = Path().apply {
+                    moveTo(cx + w * 0.92f, triCy - h / 2f)
+                    lineTo(cx + w * 0.92f, triCy + h / 2f)
+                    lineTo(cx + w * 0.06f, triCy)
+                    close()
+                }
+                val p2 = Path().apply {
+                    moveTo(cx - w * 0.06f, triCy - h / 2f)
+                    lineTo(cx - w * 0.06f, triCy + h / 2f)
+                    lineTo(cx - w * 0.92f, triCy)
+                    close()
+                }
+                canvas.drawPath(p1, iconPaint)
+                canvas.drawPath(p2, iconPaint)
+            }
+
+            textPaint.textSize = r * 0.56f
+            val label = if (isForward) "+$seconds" else "-$seconds"
+            canvas.drawText(label, cx, cy + r * 0.48f, textPaint)
+        }
+        override fun setAlpha(alpha: Int) { bgPaint.alpha = alpha; strokePaint.alpha = alpha; iconPaint.alpha = alpha; textPaint.alpha = alpha }
+        override fun setColorFilter(cf: ColorFilter?) { iconPaint.colorFilter = cf; textPaint.colorFilter = cf }
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    private fun updateSeekStepUi() {
+        if (::btnCenterRewind.isInitialized) {
+            btnCenterRewind.background = makeSeekDrawable(false, seekStepSec)
+            btnCenterRewind.contentDescription = "$seekStepSec saniye geri"
+        }
+        if (::btnCenterForward.isInitialized) {
+            btnCenterForward.background = makeSeekDrawable(true, seekStepSec)
+            btnCenterForward.contentDescription = "$seekStepSec saniye ileri"
+        }
+        if (::btnSetSeekStep.isInitialized) {
+            btnSetSeekStep.text = "⏩ Geri/İleri Adımı: $seekStepSec sn"
+        }
+        if (::btnSetTimeshift.isInitialized) {
+            btnSetTimeshift.text = "⏯ Duraklat / ⏪ ${seekStepSec}sn Geri"
+        }
+    }
+
+    private fun seekRelative(deltaSec: Int) {
+        val p = player ?: return
+        val deltaMs = deltaSec * 1000L
+        val dur = p.duration
+        val target = if (dur != C.TIME_UNSET && dur > 0L) {
+            (p.currentPosition + deltaMs).coerceIn(0L, dur)
+        } else {
+            (p.currentPosition + deltaMs).coerceAtLeast(0L)
+        }
+        p.seekTo(target)
+        showBannerBriefly()
+    }
+
+    private fun jumpToLiveEdge() {
+        val p = player ?: return
+        val dur = p.duration
+        if (p.isCurrentMediaItemLive) {
+            p.seekToDefaultPosition()
+        } else if (dur != C.TIME_UNSET && dur > 0L) {
+            p.seekTo((dur - 500L).coerceAtLeast(0L))
+        } else {
+            p.seekToDefaultPosition()
+        }
+        p.playWhenReady = true
+        updateCenterPlayPauseIcon()
+        Toast.makeText(this, "Canlı yayına dönüldü", Toast.LENGTH_SHORT).show()
+        showBannerBriefly()
+    }
+
+    private fun showSeekStepDialog() {
+        val steps = intArrayOf(5, 10, 15, 20)
+        val labels = steps.map { "$it sn" }.toTypedArray()
+        val checked = steps.indexOf(seekStepSec).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("⏩ Geri / İleri Sarma Süresi")
+            .setSingleChoiceItems(labels, checked) { dlg, which ->
+                seekStepSec = steps[which]
+                saveMemory()
+                updateSeekStepUi()
+                Toast.makeText(this, "Sarma adımı: $seekStepSec sn", Toast.LENGTH_SHORT).show()
+                dlg.dismiss()
+            }
+            .setNegativeButton("İptal", null)
+            .show()
     }
 
 
@@ -1352,16 +1521,20 @@ class MainActivity : AppCompatActivity() {
         val paused = !p.playWhenReady
         val opts = arrayOf(
             if (paused) "▶ Yayını Devam Ettir" else "⏸ Yayını Duraklat",
-            "⏪ 10 Saniye Geri Al",
-            "⏩ 10 Saniye İleri / Canlıya Yaklaş"
+            "⏪ $seekStepSec Saniye Geri Al",
+            "⏩ $seekStepSec Saniye İleri Al",
+            "● Canlı Yayına Dön",
+            "⚙ Sarma Süresini Ayarla ($seekStepSec sn)"
         )
         AlertDialog.Builder(this)
             .setTitle("⏯ Duraklat & Geri Al (Timeshift)")
             .setItems(opts) { _, w ->
                 when (w) {
-                    0 -> p.playWhenReady = paused
-                    1 -> p.seekTo((p.currentPosition - 10000L).coerceAtLeast(0L))
-                    2 -> p.seekTo(p.currentPosition + 10000L)
+                    0 -> togglePlayPause()
+                    1 -> seekRelative(-seekStepSec)
+                    2 -> seekRelative(seekStepSec)
+                    3 -> jumpToLiveEdge()
+                    4 -> showSeekStepDialog()
                 }
             }
             .setNegativeButton("Kapat", null)
@@ -1386,7 +1559,7 @@ class MainActivity : AppCompatActivity() {
         if (isInPictureInPictureMode) {
             infoBanner.visibility = View.GONE
             chListPanel.visibility = View.GONE
-            btnCenterPlayPause.visibility = View.GONE
+            centerControlsRow.visibility = View.GONE
         } else if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             uiHandler.removeCallbacks(epgRefreshRun)
             player?.playWhenReady = false

@@ -217,7 +217,14 @@ class KankyUsbDriver(private val context: Context) {
                 conn = c
                 connected = true
                 seq = 0xFF
-                return coldInit()
+                val ok = coldInit()
+                if (!ok) {
+                    connected = false
+                    demodReady = false
+                    try { conn?.close() } catch (_: Exception) {}
+                    conn = null
+                }
+                return ok
             } finally {
                 isOpening = false
             }
@@ -315,43 +322,29 @@ class KankyUsbDriver(private val context: Context) {
 
     private fun coldInit(): Boolean {
         return try {
-            val fwInfo = try { it930xCmd(0x22, byteArrayOf(0x01), 600) } catch (_: Exception) { ByteArray(0) }
+            ensureInitCache()
+            val fwInfo = try { it930xCmd(0x22, byteArrayOf(0x01), 2000) } catch (_: Exception) { ByteArray(0) }
             val needsFw = fwInfo.size < 4 || fwInfo.all { it.toInt() == 0 }
 
-            // Fast warm-boot check: if IT9300 FW & AVL62X1 are already awake, skip full upload
-            if (!needsFw) {
-                val avlAwake = try {
-                    i2cWrite(AVL_ADDR, byteArrayOf(0x00, 0x02, 0x00))
-                    val st = i2cRead(AVL_ADDR, 2)
-                    st.size >= 2 && (st[0].toInt() == 0 && st[1].toInt() == 0)
-                } catch (_: Exception) { false }
-                if (avlAwake) {
-                    demodReady = true
-                    lastError = "Hazır"
-                    return true
-                }
-            }
-
-            ensureInitCache()
             if (needsFw) {
                 for (chunk in cachedFwChunks!!) {
-                    it930xCmd(0x29, chunk, 1800)
+                    it930xCmd(0x29, chunk, 2000)
                 }
-                it930xCmd(0x23, byteArrayOf(), 1800)
-                Thread.sleep(20)
+                it930xCmd(0x23, byteArrayOf(), 2000)
+                Thread.sleep(50)
             }
 
             for (reg in cachedRegWrites!!) {
-                it930xCmd(0x01, reg, 1200)
+                it930xCmd(0x01, reg, 2000)
             }
-            Thread.sleep(20)
+            Thread.sleep(50)
 
             for ((addr, hex, bytes) in cachedI2cWrites!!) {
                 i2cWrite(addr, bytes)
                 if (addr == AVL_ADDR) {
-                    if (hex == "0002000018") waitAvlReady(1200)
-                    else if (hex == "0002000001") waitAvlReady(600)
-                    else if (hex == "11005000200000") Thread.sleep(8)
+                    if (hex == "0002000018") waitAvlReady(1500)
+                    else if (hex == "0002000001") waitAvlReady(800)
+                    else if (hex == "11005000200000") Thread.sleep(20)
                 }
             }
             demodReady = true
@@ -967,19 +960,25 @@ class KankyUsbDriver(private val context: Context) {
     }
 
     fun close() {
-        stopRecording()
-        streaming = false
-        connected = false
-        demodReady = false
-        rawPacketCallback = null
-        synchronized(outLock) {
-            try { clientOut?.close() } catch (_: Exception) {}
-            try { clientSocket?.close() } catch (_: Exception) {}
-            clientOut = null; clientSocket = null
+        synchronized(openLock) {
+            stopRecording()
+            streaming = false
+            connected = false
+            demodReady = false
+            lastFreq = 0
+            lastPol = ""
+            lastSr = 0
+            rawPacketCallback = null
+            synchronized(outLock) {
+                try { clientOut?.close() } catch (_: Exception) {}
+                try { clientSocket?.close() } catch (_: Exception) {}
+                clientOut = null; clientSocket = null
+            }
+            try { serverSocket?.close() } catch (_: Exception) {}
+            serverSocket = null
+            try { conn?.close() } catch (_: Exception) {}
+            conn = null
         }
-        try { serverSocket?.close() } catch (_: Exception) {}
-        try { conn?.close() } catch (_: Exception) {}
-        conn = null
     }
 
     private class SdtReader(val freq: Int, val pol: String, val sr: Int) {

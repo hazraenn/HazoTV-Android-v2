@@ -10,19 +10,45 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Centered YouTube-style Liquid Glass Play/Pause Overlay -->
-    <Button
-        android:id="@+id/btnCenterPlayPause"
-        android:layout_width="58dp"
-        android:layout_height="58dp"
+    <!-- Centered YouTube-style Liquid Glass Playback Controls Overlay -->
+    <LinearLayout
+        android:id="@+id/centerControlsRow"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:text="⏸"
-        android:textSize="22sp"
-        android:textColor="#0F172A"
-        android:padding="0dp"
-        android:visibility="gone"
-        android:focusable="true"
-        android:clickable="true" />
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:visibility="gone">
+
+        <Button
+            android:id="@+id/btnCenterRewind"
+            android:layout_width="50dp"
+            android:layout_height="50dp"
+            android:layout_marginEnd="18dp"
+            android:text=""
+            android:padding="0dp"
+            android:focusable="true"
+            android:clickable="true" />
+
+        <Button
+            android:id="@+id/btnCenterPlayPause"
+            android:layout_width="58dp"
+            android:layout_height="58dp"
+            android:text=""
+            android:padding="0dp"
+            android:focusable="true"
+            android:clickable="true" />
+
+        <Button
+            android:id="@+id/btnCenterForward"
+            android:layout_width="50dp"
+            android:layout_height="50dp"
+            android:layout_marginStart="18dp"
+            android:text=""
+            android:padding="0dp"
+            android:focusable="true"
+            android:clickable="true" />
+    </LinearLayout>
 
     <!-- Top Liquid Glass Info Banner -->
     <LinearLayout
@@ -77,15 +103,45 @@
             android:layout_weight="1"
             android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/tvChName"
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="TRT 1 HD [FHD]"
-                android:textColor="#0F172A"
-                android:textSize="14sp"
-                android:textStyle="bold"
-                android:maxLines="1" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/tvChName"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="TRT 1 HD [FHD]"
+                    android:textColor="#0F172A"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end" />
+
+                <Button
+                    android:id="@+id/btnBannerLive"
+                    android:layout_width="wrap_content"
+                    android:layout_height="20dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginEnd="6dp"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
+                    android:paddingStart="7dp"
+                    android:paddingEnd="7dp"
+                    android:paddingTop="0dp"
+                    android:paddingBottom="0dp"
+                    android:text="● Canlıya Dön"
+                    android:textAllCaps="false"
+                    android:textSize="8.5sp"
+                    android:textStyle="bold"
+                    android:textColor="#DC2626"
+                    android:background="@android:color/transparent"
+                    android:focusable="true"
+                    android:clickable="true" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvTpInfo"
@@ -525,6 +581,21 @@
                         android:layout_height="32dp"
                         android:layout_marginBottom="3dp"
                         android:text="⏯ Duraklat / ⏪ 10sn Geri"
+                        android:textSize="10sp"
+                        android:gravity="start|center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="#0F172A"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:clickable="true" />
+
+                    <Button
+                        android:id="@+id/btnSetSeekStep"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:layout_marginBottom="3dp"
+                        android:text="⏩ Geri/İleri Adımı: 10 sn"
                         android:textSize="10sp"
                         android:gravity="start|center_vertical"
                         android:paddingStart="10dp"
