@@ -74,6 +74,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -128,6 +129,7 @@ class MainActivity : AppCompatActivity() {
     private var prevIdx = -1
     private var aspectMode = 0
     private var seekStepSec = 10
+    private var isTimeshifted = false
     private var lnbLow = 9750
     private var lnbHigh = 10600
     private var diseqcPort = 0
@@ -142,6 +144,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var driver: KankyUsbDriver
     private lateinit var usbManager: UsbManager
     private var player: ExoPlayer? = null
+    private lateinit var topBannerRow: LinearLayout
     private lateinit var infoBanner: LinearLayout
     private lateinit var centerControlsRow: LinearLayout
     private lateinit var btnCenterRewind: Button
@@ -183,7 +186,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gestureDetector: GestureDetector
     private val uiHandler = Handler(Looper.getMainLooper())
     private val hideBannerRun = Runnable {
-        infoBanner.visibility = View.GONE
+        topBannerRow.visibility = View.GONE
         if (player?.playWhenReady != false) {
             centerControlsRow.visibility = View.GONE
         }
@@ -265,6 +268,7 @@ class MainActivity : AppCompatActivity() {
 
         detectDeviceKind()
 
+        topBannerRow = findViewById(R.id.topBannerRow)
         infoBanner = findViewById(R.id.infoBanner)
         centerControlsRow = findViewById(R.id.centerControlsRow)
         btnCenterRewind = findViewById<Button>(R.id.btnCenterRewind).apply {
@@ -283,12 +287,8 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { seekRelative(seekStepSec) }
         }
         btnBannerLive = findViewById<Button>(R.id.btnBannerLive).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10f).toFloat()
-                setColor(Color.parseColor("#B8F8FAFC"))
-                setStroke(dp(1f), Color.parseColor("#DC2626"))
-            }
+            text = ""
+            background = makeLiveIslandDrawable()
             setOnClickListener { jumpToLiveEdge() }
         }
         chListPanel = findViewById(R.id.chListPanel)
@@ -460,7 +460,7 @@ class MainActivity : AppCompatActivity() {
         playerView = pv
         applyAspectMode()
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(if (isXiaomiOrMediaTek) 1000 else 800, 4500, 250, 500)
+            .setBufferDurationsMs(if (isXiaomiOrMediaTek) 1500 else 1200, 15000, 250, 500)
             .setBackBuffer(60000, true)
             .build()
         val renderersFactory = DefaultRenderersFactory(this)
@@ -485,6 +485,7 @@ class MainActivity : AppCompatActivity() {
                             .build()
                     )
                     .build()
+                exo.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
                 exo.volume = 1.0f
                 pv.player = exo
                 pv.useController = false
@@ -583,6 +584,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyResponsiveLayout() {
         val dm = resources.displayMetrics
         val panelLp = chListPanel.layoutParams as ViewGroup.MarginLayoutParams
+        val topRowLp = topBannerRow.layoutParams as ViewGroup.MarginLayoutParams
         val bannerLp = infoBanner.layoutParams as ViewGroup.MarginLayoutParams
 
         when (deviceKind) {
@@ -591,8 +593,9 @@ class MainActivity : AppCompatActivity() {
                 panelLp.width = w
                 panelLp.setMargins(dp(8f), dp(6f), dp(8f), dp(6f))
                 chListPanel.setPadding(dp(7f), dp(6f), dp(7f), dp(5f))
-                bannerLp.width = (dm.widthPixels * 0.62f).toInt().coerceIn(dp(360f), dp(500f))
-                bannerLp.setMargins(dp(10f), dp(6f), dp(10f), dp(6f))
+                bannerLp.width = (dm.widthPixels * 0.58f).toInt().coerceIn(dp(330f), dp(470f))
+                bannerLp.setMargins(0, 0, 0, 0)
+                topRowLp.setMargins(dp(10f), dp(6f), dp(10f), dp(6f))
                 infoBanner.setPadding(dp(12f), dp(6f), dp(14f), dp(6f))
                 findViewById<View>(R.id.signalCol).layoutParams.width = dp(122f)
                 tvChNum.textSize = 14.5f
@@ -616,7 +619,8 @@ class MainActivity : AppCompatActivity() {
             DeviceKind.TABLET -> {
                 panelLp.width = dp(340f)
                 panelLp.setMargins(dp(16f), dp(16f), dp(16f), dp(16f))
-                bannerLp.setMargins(dp(18f), dp(16f), dp(18f), dp(16f))
+                bannerLp.setMargins(0, 0, 0, 0)
+                topRowLp.setMargins(dp(18f), dp(16f), dp(18f), dp(16f))
                 tvChNum.textSize = 26f
                 tvChName.textSize = 17f
                 tvTpInfo.textSize = 12f
@@ -624,7 +628,8 @@ class MainActivity : AppCompatActivity() {
             DeviceKind.TV -> {
                 panelLp.width = dp(380f)
                 panelLp.setMargins(dp(24f), dp(22f), dp(24f), dp(22f))
-                bannerLp.setMargins(dp(28f), dp(22f), dp(28f), dp(22f))
+                bannerLp.setMargins(0, 0, 0, 0)
+                topRowLp.setMargins(dp(28f), dp(22f), dp(28f), dp(22f))
                 tvChNum.textSize = 32f
                 tvChName.textSize = 20f
                 tvTpInfo.textSize = 13f
@@ -638,21 +643,22 @@ class MainActivity : AppCompatActivity() {
         )
         val symSide = maxOf(cutoutLeft, cutoutRight)
         if (deviceKind == DeviceKind.PHONE) {
-            bannerLp.setMargins(
+            topRowLp.setMargins(
                 dp(8f) + symSide,
-                bannerLp.topMargin + cutoutTop,
+                topRowLp.topMargin + cutoutTop,
                 dp(8f) + symSide,
-                bannerLp.bottomMargin + cutoutBottom
+                topRowLp.bottomMargin + cutoutBottom
             )
         } else {
-            bannerLp.setMargins(
-                bannerLp.leftMargin + cutoutLeft,
-                bannerLp.topMargin + cutoutTop,
-                bannerLp.rightMargin + cutoutRight,
-                bannerLp.bottomMargin + cutoutBottom
+            topRowLp.setMargins(
+                topRowLp.leftMargin + cutoutLeft,
+                topRowLp.topMargin + cutoutTop,
+                topRowLp.rightMargin + cutoutRight,
+                topRowLp.bottomMargin + cutoutBottom
             )
         }
         chListPanel.layoutParams = panelLp
+        topBannerRow.layoutParams = topRowLp
         infoBanner.layoutParams = bannerLp
     }
 
@@ -942,7 +948,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSettingsMenu() {
-        infoBanner.visibility = View.GONE
+        topBannerRow.visibility = View.GONE
         chListPanel.visibility = View.VISIBLE
         showSettingsTab()
     }
@@ -1107,6 +1113,7 @@ class MainActivity : AppCompatActivity() {
                     pbStrength.progress = st.strengthPct
                     pbQuality.progress = st.qualityPct
                     player?.apply {
+                        isTimeshifted = false
                         setMediaItem(MediaItem.fromUri("http://127.0.0.1:12346/live.ts?sid=${ch.sid}&t=$mySeq"))
                         prepare()
                         playWhenReady = true
@@ -1117,7 +1124,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openChList() {
-        infoBanner.visibility = View.GONE
+        topBannerRow.visibility = View.GONE
         centerControlsRow.visibility = View.GONE
         chListPanel.visibility = View.VISIBLE
         showChannelsTab()
@@ -1191,15 +1198,16 @@ class MainActivity : AppCompatActivity() {
         if (willPlay) {
             showBannerBriefly()
         } else {
+            isTimeshifted = true
             uiHandler.removeCallbacks(hideBannerRun)
             centerControlsRow.visibility = View.VISIBLE
-            infoBanner.visibility = View.VISIBLE
+            topBannerRow.visibility = View.VISIBLE
         }
     }
 
     private fun toggleBanner() {
-        if (infoBanner.visibility == View.VISIBLE && player?.playWhenReady != false) {
-            infoBanner.visibility = View.GONE
+        if (topBannerRow.visibility == View.VISIBLE && player?.playWhenReady != false) {
+            topBannerRow.visibility = View.GONE
             centerControlsRow.visibility = View.GONE
         } else {
             showBannerBriefly()
@@ -1209,12 +1217,48 @@ class MainActivity : AppCompatActivity() {
     private fun showBannerBriefly() {
         if (chListPanel.visibility == View.VISIBLE) return
         updateCenterPlayPauseIcon()
-        infoBanner.visibility = View.VISIBLE
+        topBannerRow.visibility = View.VISIBLE
         centerControlsRow.visibility = View.VISIBLE
         uiHandler.removeCallbacks(hideBannerRun)
         if (player?.playWhenReady != false) {
             uiHandler.postDelayed(hideBannerRun, 4500)
         }
+    }
+
+    private fun makeLiveIslandDrawable(): Drawable = object : Drawable() {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#5CF8FAFC")
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#D9FFFFFF")
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.2f).toFloat()
+        }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#DC2626")
+            style = Paint.Style.FILL
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val r = minOf(b.width(), b.height()) / 2f - strokePaint.strokeWidth
+            canvas.drawCircle(cx, cy, r, bgPaint)
+            canvas.drawCircle(cx, cy, r, strokePaint)
+            canvas.drawCircle(cx, cy - r * 0.24f, r * 0.17f, dotPaint)
+            textPaint.textSize = r * 0.38f
+            canvas.drawText("CANLI", cx, cy + r * 0.42f, textPaint)
+        }
+        override fun setAlpha(alpha: Int) { bgPaint.alpha = alpha; strokePaint.alpha = alpha; dotPaint.alpha = alpha; textPaint.alpha = alpha }
+        override fun setColorFilter(cf: ColorFilter?) { dotPaint.colorFilter = cf; textPaint.colorFilter = cf }
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     private fun makeSeekDrawable(isForward: Boolean, seconds: Int): Drawable = object : Drawable() {
@@ -1309,28 +1353,46 @@ class MainActivity : AppCompatActivity() {
 
     private fun seekRelative(deltaSec: Int) {
         val p = player ?: return
+        val cur = p.currentPosition.coerceAtLeast(0L)
         val deltaMs = deltaSec * 1000L
-        val dur = p.duration
-        val target = if (dur != C.TIME_UNSET && dur > 0L) {
-            (p.currentPosition + deltaMs).coerceIn(0L, dur)
+        val bufEnd = p.bufferedPosition.coerceAtLeast(cur)
+        if (deltaMs < 0L) {
+            if (cur <= 500L) {
+                Toast.makeText(this, "Yeterli geri alma önbelleği yok", Toast.LENGTH_SHORT).show()
+                showBannerBriefly()
+                return
+            }
+            val target = (cur + deltaMs).coerceAtLeast(0L)
+            isTimeshifted = true
+            p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+            p.seekTo(target)
+            showBannerBriefly()
         } else {
-            (p.currentPosition + deltaMs).coerceAtLeast(0L)
+            val target = cur + deltaMs
+            if (bufEnd <= cur + 1500L || target >= bufEnd - 1000L) {
+                jumpToLiveEdge()
+                return
+            }
+            p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+            p.seekTo(target)
+            showBannerBriefly()
         }
-        p.seekTo(target)
-        showBannerBriefly()
     }
 
     private fun jumpToLiveEdge() {
         val p = player ?: return
-        val dur = p.duration
-        if (p.isCurrentMediaItemLive) {
-            p.seekToDefaultPosition()
-        } else if (dur != C.TIME_UNSET && dur > 0L) {
-            p.seekTo((dur - 500L).coerceAtLeast(0L))
+        val ch = channels.getOrNull(currentIdx)
+        isTimeshifted = false
+        if (driver.connected && ch != null) {
+            val mySeq = ++tuneSeq
+            p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+            p.setMediaItem(MediaItem.fromUri("http://127.0.0.1:12346/live.ts?sid=${ch.sid}&live=$mySeq"))
+            p.prepare()
+            p.playWhenReady = true
         } else {
             p.seekToDefaultPosition()
+            p.playWhenReady = true
         }
-        p.playWhenReady = true
         updateCenterPlayPauseIcon()
         Toast.makeText(this, "Canlı yayına dönüldü", Toast.LENGTH_SHORT).show()
         showBannerBriefly()
@@ -1557,7 +1619,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode)
         if (isInPictureInPictureMode) {
-            infoBanner.visibility = View.GONE
+            topBannerRow.visibility = View.GONE
             chListPanel.visibility = View.GONE
             centerControlsRow.visibility = View.GONE
         } else if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
